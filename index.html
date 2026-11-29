@@ -6744,6 +6744,16 @@ function openHandlingBankerDialog(clientId, appraiserId, subject, body) {
   }, 50);
 }
 
+// המוכר כאיש קשר לביקור שמאי — רק בעסקת יד שנייה, ורק אם נרשמו פרטיו
+function _apprSeller(c) {
+  const purposes = c.purposes && c.purposes.length ? c.purposes : (c.purpose ? [c.purpose] : []);
+  if (!purposes.includes('יד שנייה')) return null;
+  const s = (c.dealDetails && c.dealDetails.secondHand) || {};
+  const list = [{ name: s.sellerName, phone: s.sellerPhone }].concat(Array.isArray(s.sellers) ? s.sellers : []);
+  const pick = list.find(x => x && x.phone) || list.find(x => x && x.name);
+  return pick ? { name: pick.name || '', phone: pick.phone || '' } : null;
+}
+
 function finalizeAppraiserEmail(clientId, appraiserId) {
   const bankerId = (document.querySelector('input[name="handlingBanker"]:checked') || {}).value;
   if (!bankerId) { alert('בחר בנקאי מטפל'); return; }
@@ -6754,8 +6764,11 @@ function finalizeAppraiserEmail(clientId, appraiserId) {
   const bankerLine = `${b.name}${b.bank?' · '+b.bank:''}${b.email?' · '+b.email:''}`;
   let contactName = '', contactPhone = '';
   const tenant = c.dealDetails && c.dealDetails.tenant;
+  const _seller = _apprSeller(c);
   if (c.isRented && tenant && (tenant.name || tenant.phone)) {
     contactName = tenant.name || ''; contactPhone = tenant.phone || '';
+  } else if (_seller) {
+    contactName = _seller.name; contactPhone = _seller.phone;
   } else {
     const b1 = (c.borrowers && c.borrowers[0]) || {};
     contactName = b1.name || c.name || '';
@@ -24421,13 +24434,19 @@ function portalSnapshot(c) {
   var appr = (function () {
     var tk = c.tasks || [];
     function st(title) { var t = tk.find(function (x) { return x.stage === 'appraisal' && x.title === title; }); return t ? ((t.status === 'done' || t.done) ? 'done' : 'open') : null; }
-    // לפי הנוהל (כמו במייל לשמאי): יש שוכר — פרטי השוכר; אחרת הלווה הראשי. אם אין טלפון — נשאר פתוח למילוי הלקוח
-    var dd = c.dealDetails || {}, b1 = (c.borrowers || [])[0] || {}, vc = c.visitContact, ct = null;
+    // לפי הנוהל (כמו במייל לשמאי): יש שוכר — השוכר; יד שנייה — המוכר; אחרת הלווה הראשי. אם אין טלפון — נשאר פתוח למילוי הלקוח
+    var dd = c.dealDetails || {}, b1 = (c.borrowers || [])[0] || {}, vc = c.visitContact, ct = null, fromClient = false;
     var tn = dd.tenant, hasTenant = !!(c.isRented && tn && (tn.name || tn.phone));
-    if (vc && vc.phone) ct = { name: vc.name || '', phone: vc.phone };
-    else if (hasTenant) { if (tn.phone) ct = { name: tn.name || '', phone: tn.phone }; }
-    else if (b1.phone || c.phone) ct = { name: b1.name || c.name || '', phone: b1.phone || c.phone };
-    return { contact: ct, contactKey: 'phone:visit', tenant: hasTenant, filled: !!(vc && vc.phone), visit: st('תואם ביקור?'), pay: st('הועבר תשלום?'), ready: st('שמאות מוכנה?') };
+    var purp = c.purposes && c.purposes.length ? c.purposes : (c.purpose ? [c.purpose] : []);
+    var secondHand = purp.indexOf('יד שנייה') >= 0, sel = _apprSeller(c);
+    var useVc = function () { if (vc && vc.phone) { ct = { name: vc.name || '', phone: vc.phone }; fromClient = true; } };
+    if (hasTenant) { if (tn.phone) ct = { name: tn.name || '', phone: tn.phone }; else useVc(); }
+    else if (sel && sel.phone) ct = sel;
+    else {
+      useVc();
+      if (!ct && !secondHand && (b1.phone || c.phone)) ct = { name: b1.name || c.name || '', phone: b1.phone || c.phone };
+    }
+    return { contact: ct, contactKey: 'phone:visit', tenant: hasTenant, seller: !hasTenant && secondHand, filled: fromClient, visit: st('תואם ביקור?'), pay: st('הועבר תשלום?'), ready: st('שמאות מוכנה?') };
   })();
   var execs = (c.tasks || []).filter(function (t) { return t.stage === 'execution' && t.hasAmount; }).map(function (t) {
     var rows = (Array.isArray(t.executions) ? t.executions : []).map(function (e) { return { amount: Number(e.amount) || 0, date: e.date || '', notes: String(e.notes || '') }; });

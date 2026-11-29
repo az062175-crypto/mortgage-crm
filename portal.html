@@ -132,7 +132,7 @@ function render(){
   var hasStage=function(id){return stages.some(function(s){return s.id===id;});};
   var stLabel=function(id){var s=stages.find(function(x){return x.id===id;});return s?s.label:'';};
   if(hasStage('appraisal')&&ap0){
-    var vn=ap0.tenant?'מספר טלפון של השוכר לתיאום ביקור השמאי':'מספר טלפון לתיאום ביקור השמאי';
+    var vn=ap0.tenant?'מספר טלפון של השוכר לתיאום ביקור השמאי':(ap0.seller?'מספר טלפון של המוכר לתיאום ביקור השמאי':'מספר טלפון לתיאום ביקור השמאי');
     if(ap0.tenant){/* יש שוכר: הטלפון שלו ממולא בקבוצה "פרטי השוכר" בשלב הגשה */}
     else if(!ap0.contact){if(ap0.ready!=='done')pItems.push({it:{id:ap0.contactKey,name:vn,phone:true},stage:stLabel('appraisal'),sid:'appraisal'});}
     else if(ap0.filled)doneMine.push({it:{id:ap0.contactKey,name:vn,phone:true,done:true},stage:stLabel('appraisal')});
