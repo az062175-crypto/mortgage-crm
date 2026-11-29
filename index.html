@@ -6585,7 +6585,10 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
     '{contactRoleSuffix}': _contactRoleSuffix,
     '{contactName}': contactName || '—',
     '{contactPhoneSuffix}': _contactPhoneSuffix,
-    '{attached}': attachedLines
+    '{attached}': attachedLines,
+    // Default to the gender-neutral slashed form; the appraiser radio in the modal
+    // rewrites this to "תוכל" / "תוכלי" based on the selected appraiser's classification.
+    '{you}': 'תוכל/י'
   };
   const _applyTpl = (s) => Object.keys(_tplVars).reduce((acc, k) => acc.split(k).join(_tplVars[k]), s || '');
   const subject = _applyTpl(_apprTpl.subject);
@@ -6598,7 +6601,7 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
       <div style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:6px;background:#fafafa">
         ${state.settings.appraisers.map(a => `
           <label style="display:block;padding:8px 12px;border-radius:6px;background:#fff;cursor:pointer;font-size:13px;margin-bottom:4px" onmouseover="this.style.background='#eef2ff'" onmouseout="this.style.background='#fff'">
-            <input type="radio" name="sendAppraiser" value="${a.id}" style="accent-color:var(--accent);margin-left:8px;vertical-align:middle">
+            <input type="radio" name="sendAppraiser" value="${a.id}" onchange="_updateAppraiserYouWord('${a.id}')" style="accent-color:var(--accent);margin-left:8px;vertical-align:middle">
             <strong>${escapeHtml(a.name)}</strong>${a.email?' · <span style="color:#6b7280">'+escapeHtml(a.email)+'</span>':' · <span style="color:var(--danger)">ללא אימייל</span>'}${sentIds.includes(a.id)?' <span style="color:var(--success);font-weight:700">✓ נשלח</span>':''}
           </label>
         `).join('')}
@@ -6671,6 +6674,21 @@ function _updateAppraiserContactLine() {
   } catch (e) { console.warn('contact line update failed', e); }
 }
 
+// Rewrite the "תוכל / תוכלי / תוכל/י" verb in the appraiser-email body to match the
+// classified gender of the appraiser the user just picked, so פנייה מתאימה לסיווג.
+function _updateAppraiserYouWord(appraiserId) {
+  try {
+    const a = (state.settings.appraisers || []).find(x => x.id === appraiserId);
+    if (!a) return;
+    const you = (typeof youWordFor === 'function')
+      ? youWordFor(a)
+      : (a.gender === 'female' ? 'תוכלי' : 'תוכל');
+    const ta = document.getElementById('mailBody');
+    if (!ta) return;
+    ta.value = ta.value.replace(/אודה אם (תוכלי|תוכל\/י|תוכל) /g, 'אודה אם ' + you + ' ');
+  } catch (e) { console.warn('appraiser you-word update failed', e); }
+}
+
 function openGmailCompose(clientId) {
   const appraiserId = (document.querySelector('input[name="sendAppraiser"]:checked') || {}).value;
   if (!appraiserId) { alert('בחר שמאי'); return; }
@@ -6678,6 +6696,9 @@ function openGmailCompose(clientId) {
   if (!a.email) alert('לשמאי אין אימייל — הטיוטה תיפתח בלי נמען, תוסיף אותו ידנית.');
   const c = state.clients.find(x => x.id === clientId);
   const subject = document.getElementById('mailSubject').value;
+  // Safety net — if the body still has the gender-neutral slashed form (user never
+  // moved off the first radio), apply the chosen appraiser's classification now.
+  _updateAppraiserYouWord(appraiserId);
   const body = document.getElementById('mailBody').value;
   const url = 'https://mail.google.com/mail/?authuser=a035591712@gmail.com&view=cm&fs=1&to=' + encodeURIComponent(a.email||'') + '&su=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
   if (!Array.isArray(c.sentToAppraiserIds)) c.sentToAppraiserIds = [];
@@ -7150,7 +7171,7 @@ const DEFAULT_APPRAISER_EMAIL_TEMPLATE = {
   subject: 'הערכת נכס {kind}{bankSuffix} — {clientName}{addressSuffix}',
   body: `{greeting},
 
-אודה אם תוכל לערוך שמאות בנכס הנ"ל.
+אודה אם {you} לערוך שמאות בנכס הנ"ל.
 
 ━━━━━━━━━━━━━━━━━━━━━━
 👤 שם לקוח:      {clientName}
@@ -7171,9 +7192,13 @@ const DEFAULT_APPRAISER_EMAIL_TEMPLATE = {
 
 function _getAppraiserTemplate() {
   const t = (state.settings && state.settings.appraiserEmailTemplate) || {};
+  let body = (typeof t.body === 'string' && t.body.length) ? t.body : DEFAULT_APPRAISER_EMAIL_TEMPLATE.body;
+  // Migrate legacy hardcoded verb to gender-aware placeholder, so the appraiser's
+  // classification (male/female) drives "תוכל" vs "תוכלי" in the sent email.
+  body = body.replace(/אודה אם (תוכלי|תוכל\/י|תוכל) /g, 'אודה אם {you} ');
   return {
     subject: (t.subject && t.subject.trim()) || DEFAULT_APPRAISER_EMAIL_TEMPLATE.subject,
-    body: (typeof t.body === 'string' && t.body.length) ? t.body : DEFAULT_APPRAISER_EMAIL_TEMPLATE.body,
+    body: body,
     alwaysAttached: Array.isArray(t.alwaysAttached) ? t.alwaysAttached.slice() : DEFAULT_APPRAISER_EMAIL_TEMPLATE.alwaysAttached.slice()
   };
 }
@@ -25055,8 +25080,9 @@ async function signLoadList() {
   var box = document.getElementById('signList'); if (!box) return;
   var c = signClient(); if (!c) return;
   try {
-    var r = await portalFetch('/rest/v1/sign_requests?client_id=eq.' + encodeURIComponent(c.id) + '&status=neq.canceled&select=id,title,status,created_at,signed_at,delivered_at,delivery_info&order=created_at.desc');
+    var r = await portalFetch('/rest/v1/sign_requests?client_id=eq.' + encodeURIComponent(c.id) + '&or=(status.neq.canceled,signer->>_hidden.eq.true)&select=id,title,status,created_at,signed_at,delivered_at,delivery_info,hidden:signer->>_hidden&order=created_at.desc');
     var rows = await r.json();
+    if (!Array.isArray(rows)) throw 0;
     rows.forEach(function (x) {
       if (x.status !== 'signed') return;
       c.commLog = c.commLog || [];
@@ -25065,21 +25091,24 @@ async function signLoadList() {
     var h = '<h3 style="margin:0 0 8px">מסמכים שנשלחו ללקוח</h3>';
     if (!rows.length) h += '<div style="color:var(--muted);font-size:13px">עוד לא נשלח מסמך לחתימה.</div>';
     rows.forEach(function (x) {
-      var signed = x.status === 'signed';
+      var hidden = x.status === 'canceled' && x.hidden === 'true';
+      var signed = x.status === 'signed' || hidden;
       var info = x.delivery_info || {};
       var deliv = signed ? (x.delivered_at ? '<span style="color:#16a34a">נמסר: ' + (info.drive ? 'Drive ✓ ' : 'Drive ✗ ') + (info.owner ? 'מייל ✓' : '') + '</span>' : '<span style="color:#b45309">עדיין לא נמסר ל-Drive/מייל</span>') : '';
       h += '<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
-        '<div style="flex:1;min-width:200px"><b>' + escapeHtml(x.title) + '</b><div style="font-size:12px;color:var(--muted)">' + (signed ? '✅ נחתם ב-' + signDateTxt(x.signed_at) + ' · ' + deliv : '⏳ ממתין לחתימה · נשלח ' + signDateTxt(x.created_at)) + '</div></div>';
+        '<div style="flex:1;min-width:200px"><b>' + escapeHtml(x.title) + '</b><div style="font-size:12px;color:var(--muted)">' + (signed ? '✅ נחתם ב-' + signDateTxt(x.signed_at) + ' · ' + deliv : '⏳ ממתין לחתימה · נשלח ' + signDateTxt(x.created_at)) + (hidden ? ' · <b style="color:#b45309">🙈 מוסתר מהלקוח</b>' : '') + '</div></div>';
       h += '<button class="btn small secondary" onclick="signReedit(\'' + x.id + '\')" title="פתח את המסמך בעורך עם הסימונים הקיימים, ערוך ושלח מחדש">✏️ ערוך מחדש</button>';
       if (signed) {
         h += '<button class="btn small secondary" onclick="signView(\'' + x.id + '\')">👁 צפה</button><button class="btn small" onclick="signDownload(\'' + x.id + '\')">⬇ הורד חתום</button>';
-        if (!x.delivered_at) h += '<button class="btn small secondary" onclick="signRedeliver(\'' + x.id + '\')">📨 שלח שוב ל-Drive/מייל</button>';
+        if (!x.delivered_at && !hidden) h += '<button class="btn small secondary" onclick="signRedeliver(\'' + x.id + '\')">📨 שלח שוב ל-Drive/מייל</button>';
+        h += '<button class="btn small secondary" onclick="signSetHidden(\'' + x.id + '\',' + (!hidden) + ')">' + (hidden ? '👁 הצג ללקוח' : '🙈 הסתר מהלקוח') + '</button>';
       } else {
         h += '<button class="btn small secondary" onclick="signCopyLink(\'' + x.id + '\')">📋 העתק קישור</button>' +
           '<button class="btn small secondary" onclick="signWhatsapp(\'' + x.id + '\')">💬 וואטסאפ</button>' +
           '<button class="btn small secondary" onclick="signEmail(\'' + x.id + '\')">✉️ מייל</button>' +
           '<button class="btn small secondary" style="color:#dc2626" onclick="signCancel(\'' + x.id + '\')">בטל</button>';
       }
+      h += '<button class="btn small secondary" style="color:#dc2626" onclick="signDelete(\'' + x.id + '\')">🗑 מחק</button>';
       h += '</div>';
     });
     box.innerHTML = h;
@@ -25161,6 +25190,22 @@ async function signCancel(id) {
   if (!confirm('לבטל את בקשת החתימה? הקישור יפסיק לעבוד (המסמך נשאר שמור).')) return;
   try { await portalFetch('/rest/v1/sign_requests?id=eq.' + id, { method: 'PATCH', body: JSON.stringify({ status: 'canceled' }) }); signLoadList(); }
   catch (e) { alert('הביטול נכשל.'); }
+}
+// הסתרה מהלקוח: מסמך חתום עובר לסטטוס canceled עם סימון signer._hidden — הפורטל לא מציג אותו, ואצלנו הוא נשאר.
+async function signSetHidden(id, hide) {
+  try {
+    var r = await portalFetch('/rest/v1/sign_requests?id=eq.' + id + '&select=signer');
+    var rows = await r.json(); if (!rows[0]) throw 0;
+    var signer = Object.assign({}, rows[0].signer || {});
+    if (hide) signer._hidden = true; else delete signer._hidden;
+    await portalFetch('/rest/v1/sign_requests?id=eq.' + id, { method: 'PATCH', body: JSON.stringify({ status: hide ? 'canceled' : 'signed', signer: signer }) });
+    signLoadList();
+  } catch (e) { alert(hide ? 'ההסתרה נכשלה.' : 'ההצגה נכשלה.'); }
+}
+async function signDelete(id) {
+  if (!confirm('למחוק את הקובץ לצמיתות?\n\nהמסמך (כולל העותק החתום) יימחק מהמערכת ומהפורטל של הלקוח, ולא ניתן לשחזר.\nעותקים שכבר נשמרו ב-Drive או נשלחו במייל לא נמחקים.')) return;
+  try { await portalFetch('/rest/v1/sign_requests?id=eq.' + id, { method: 'DELETE' }); signLoadList(); }
+  catch (e) { alert('המחיקה נכשלה.'); }
 }
 async function signView(id) {
   try {
