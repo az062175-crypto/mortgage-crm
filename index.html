@@ -25570,7 +25570,7 @@ function signDelSel() {
 async function signCreate() {
   if (SIGNX.busy) return;
   var c = signClient(); if (!c) return;
-  if (!SIGNX.fields.some(function (f) { return f.type === 'signature'; })) { alert('סמן במסמך לפחות מקום אחד לחתימה (כפתור ✍️ חתימה ואז לחיצה על המסמך).'); return; }
+  if (!SIGNX.fields.length) { alert('סמן במסמך לפחות מקום אחד למילוי (חתימה, שם, ת"ז, תאריך, כתובת או טקסט).'); return; }
   var title = (document.getElementById('signTitle').value || '').trim() || 'מסמך לחתימה';
   var copy = document.getElementById('signCopy').checked, email = (document.getElementById('signEmail').value || '').trim();
   if (copy && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) { alert('כתובת המייל של הלקוח לא תקינה.'); return; }

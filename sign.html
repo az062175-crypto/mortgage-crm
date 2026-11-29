@@ -112,6 +112,8 @@ function showDone(bytes,already){
 }
 
 function signerLbl(g){return USED.length>1?'לווה '+(g+1):'';}
+function needsSig(){return FIELDS.some(function(f){return f.type==='signature';});}
+function goLabel(){return needsSig()?'חתום ושלח':'אשר ושלח';}
 function buildForm(){
   var cards=USED.map(function(g){
     var lb=signerLbl(g),n=NEED[g],inner=
@@ -124,12 +126,13 @@ function buildForm(){
      '<div style="margin-top:6px"><button class="link" id="clr'+g+'">ניקוי חתימה</button></div>':'');
     return inner?'<div class="card" id="formCard'+g+'"><h2>'+(lb?'פרטי '+lb:'פרטי החותם')+'</h2>'+inner+'</div>':'';
   }).join('');
+  var hasSig=needsSig();
   $('app').innerHTML='<h1>'+esc(D.title)+'</h1>'+
-   '<div class="card"><h2>איך חותמים?</h2><div class="muted">1. קראו את המסמך למטה. המקומות שבהם יופיעו החתימה והפרטים מסומנים במסגרת מקווקווה.<br>2. בדקו את הפרטים וחתמו בתיבה שמתחת למסמך. הם יופיעו במסמך מיד.<br>3. לחצו "חתום ושלח".</div>'+
-   '<button class="btn ghost" id="jump">קפיצה לטופס החתימה</button></div>'+
+   '<div class="card"><h2>'+(hasSig?'איך חותמים?':'איך ממלאים?')+'</h2><div class="muted">1. קראו את המסמך למטה. המקומות שבהם יופיעו '+(hasSig?'החתימה והפרטים':'הפרטים')+' מסומנים במסגרת מקווקווה.<br>2. '+(hasSig?'בדקו את הפרטים וחתמו בתיבה שמתחת למסמך.':'מלאו ובדקו את הפרטים שמתחת למסמך.')+' הם יופיעו במסמך מיד.<br>3. לחצו "'+goLabel()+'".</div>'+
+   '<button class="btn ghost" id="jump">'+(hasSig?'קפיצה לטופס החתימה':'קפיצה לטופס')+'</button></div>'+
    '<div id="pages"><div class="center">טוען את המסמך…</div></div>'+cards+
    '<div class="card">'+(HASDATE?'<label for="fDate">תאריך</label>':'')+'<input type="date" id="fDate" value="'+today()+'"'+(HASDATE?'':' style="display:none"')+'>'+
-   '<div class="err" id="err"></div><button class="btn" id="go">חתום ושלח</button></div>';
+   '<div class="err" id="err"></div><button class="btn" id="go">'+goLabel()+'</button></div>';
   var fc=document.querySelector('[id^=formCard]');if(fc)$('jump').onclick=function(){fc.scrollIntoView({behavior:'smooth'});};else $('jump').style.display='none';
   $('fDate').addEventListener('input',function(){V.date=$('fDate').value;paintFields();});
   USED.forEach(function(g){
@@ -301,7 +304,7 @@ async function submit(){
     notifyDelivery();
     showDone(out,false);
   }catch(e){
-    btn.disabled=false;btn.textContent='חתום ושלח';
+    btn.disabled=false;btn.textContent=goLabel();
     err.textContent='השליחה נכשלה. בדוק חיבור ונסה שוב. אם זה חוזר, פנה ליועץ.';
     if(window.console)console.error(e);
   }
