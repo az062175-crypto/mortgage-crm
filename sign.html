@@ -248,6 +248,14 @@ function fieldPng(f,pw,ph){
   return c.toDataURL('image/png');
 }
 
+// השדות סומנו על העמוד כפי שהוא מוצג (כולל סיבוב). ממירים לקואורדינטות הפנימיות של ה-PDF.
+function placeField(f,box,rot){
+  var a=((rot%360)+360)%360,W=box.width,H=box.height,side=a===90||a===270,dw=side?H:W,dh=side?W:H;
+  var dx=f.x*dw,dy=(f.y+f.h)*dh,x,y; // הפינה השמאלית-תחתונה של השדה בתצוגה
+  if(a===90){x=dy;y=dx;}else if(a===180){x=W-dx;y=dy;}else if(a===270){x=W-dy;y=H-dx;}else{x=dx;y=H-dy;}
+  return {x:box.x+x,y:box.y+y,width:f.w*dw,height:f.h*dh,angle:a,dw:dw,dh:dh};
+}
+
 async function sha256Hex(bytes){var h=await crypto.subtle.digest('SHA-256',bytes),a=new Uint8Array(h),s='';for(var i=0;i<a.length;i++)s+=('0'+a[i].toString(16)).slice(-2);return s;}
 
 function auditPng(hash,nowTxt){
@@ -290,8 +298,8 @@ async function submit(){
     var pdf=await PDFLib.PDFDocument.load(docBytes,{ignoreEncryption:true}),pages=pdf.getPages();
     for(var i=0;i<FIELDS.length;i++){
       var f=FIELDS[i],pg=pages[f.page];if(!pg)continue;if(f.type==='text'&&!TXT[f.id])continue;
-      var sz=pg.getSize(),img=await pdf.embedPng(fieldPng(f,sz.width,sz.height));
-      pg.drawImage(img,{x:f.x*sz.width,y:sz.height-(f.y+f.h)*sz.height,width:f.w*sz.width,height:f.h*sz.height});
+      var pl=placeField(f,pg.getCropBox(),pg.getRotation().angle),img=await pdf.embedPng(fieldPng(f,pl.dw,pl.dh));
+      pg.drawImage(img,{x:pl.x,y:pl.y,width:pl.width,height:pl.height,rotate:PDFLib.degrees(pl.angle)});
     }
     var now=new Date(),nowTxt=now.toLocaleString('he-IL',{dateStyle:'short',timeStyle:'medium'});
     var hash=await sha256Hex(docBytes);
