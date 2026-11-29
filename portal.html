@@ -422,12 +422,13 @@ function sgnDraw(){
   var w=document.getElementById('signWrap');if(!w)return;
   var pend=SGN.list.filter(function(x){return x.status==='pending';}),done=SGN.list.filter(function(x){return x.status==='signed';});
   if(!pend.length&&!done.length){w.innerHTML='';return;}
-  // סגור עם חץ; כשממתין מסמך לחתימה — תמיד פתוח
-  var open=pend.length||SGN.open;
-  var h='<div class="card'+(pend.length?' alert':'')+'" style="margin-top:0"><h2'+(pend.length?'':' role="button" tabindex="0" aria-expanded="'+(open?'true':'false')+'" style="cursor:pointer;user-select:none;margin-bottom:'+(open?'10px':'0')+'" onclick="sgnToggle()" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();sgnToggle();}"')+'>מסמכים לחתימה'+(pend.length?' <span class="cnt2">'+pend.length+'</span>':'<span style="margin-inline-start:auto;font-size:14px">'+(open?'▲':'▼')+'</span>')+'</h2>';
-  if(!open){w.innerHTML=h+'</div>';return;}
+  // מוצג רק מה שממתין לחתימה; היסטוריית החתימות נפתחת בלחיצה
+  var h='<div class="card'+(pend.length?' alert':'')+'" style="margin-top:0"><h2>מסמכים לחתימה'+(pend.length?' <span class="cnt2">'+pend.length+'</span>':'')+'</h2>';
   pend.forEach(function(x){h+='<div class="item"><div class="nm">'+esc(x.title)+'</div><div class="act"><a href="'+sgnLink(x.id)+'"><button class="send" type="button">לחתימה</button></a></div></div>';});
-  done.forEach(function(x){h+='<div class="item sent"><div class="nm">'+esc(x.title)+'</div><div class="note">נחתם ב-'+sgnDate(x.signed_at)+'</div><div class="act"><button class="link" type="button" onclick="sgnView(\''+x.id+'\',this)">צפייה במסמך</button> <button class="link" type="button" onclick="sgnDownload(\''+x.id+'\',this)">הורדת עותק חתום</button></div></div>';});
+  if(done.length){
+    h+='<button class="link" type="button" aria-expanded="'+(SGN.open?'true':'false')+'" onclick="sgnToggle()" style="display:block;width:100%;text-align:start;margin-top:10px;text-decoration:none;font-weight:700">'+(SGN.open?'▲ להסתרת היסטוריית החתימות':'▼ לצפייה במסמכים שכבר חתמתם ('+done.length+') לחצו כאן')+'</button>';
+    if(SGN.open)done.forEach(function(x){h+='<div class="item sent"><div class="nm">'+esc(x.title)+'</div><div class="note">נחתם ב-'+sgnDate(x.signed_at)+'</div><div class="act"><button class="link" type="button" onclick="sgnView(\''+x.id+'\',this)">צפייה במסמך</button> <button class="link" type="button" onclick="sgnDownload(\''+x.id+'\',this)">הורדת עותק חתום</button></div></div>';});
+  }
   w.innerHTML=h+'</div>';
 }
 function sgnToggle(){SGN.open=!SGN.open;sgnDraw();}
