@@ -352,7 +352,7 @@ async function mark(id,val){
 }
 
 load(true);
-setInterval(function(){if(!S.busy&&!document.hidden)load(false);},30000);
+setInterval(function(){if(!S.busy&&!document.hidden)load(false);},15000);
 
 // ===== צ'אט עם היועץ (סגנון וואטסאפ) =====
 // במסך רחב הצ'אט פתוח תמיד בצד; במסך צר (טלפון) נפתח ונסגר בכפתור 💬
@@ -411,8 +411,13 @@ async function chSend(){
   catch(e){alert('ההודעה לא נשלחה. נסה שוב.');}
   CH.busy=false;
 }
-setInterval(chPoll,15000);
+setInterval(chPoll,4000);
 setTimeout(chPoll,1500);
+// כשהלקוח חוזר ללשונית/לאפליקציה — רענון מיידי של הצ'אט ושל המסמכים, בלי לחכות לסבב הבא
+var _pgWakeAt=0;
+function pgWake(){if(document.hidden||Date.now()-_pgWakeAt<2000)return;_pgWakeAt=Date.now();chPoll();if(!S.busy)load(false);}
+document.addEventListener('visibilitychange',pgWake);
+window.addEventListener('focus',pgWake);
 
 // ---- מסמכים לחתימה ----
 var SGN={list:[]};
