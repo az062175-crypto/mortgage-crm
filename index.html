@@ -1186,6 +1186,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { const p=
 // State & Persistence
 // ============================
 const STORAGE_KEY = 'mortgage-crm-v1';
+var _lastStoredCount = null; // client+trash count of the last local save (see save())
 const STAGES = [
   { id: 'lead', label: 'ליד', color: '#64748b' },
   { id: 'client', label: 'לקוח', color: '#0ea5e9' },
@@ -1527,9 +1528,10 @@ try {
   }
   save();
 } catch (initErr) {
-  console.error('Init error, resetting state:', initErr);
-  state = JSON.parse(JSON.stringify(DEFAULT_DATA));
-  save();
+  // Do NOT replace the loaded state with defaults and do NOT save it: that would overwrite the
+  // user's local data with an empty state, and the cloud sync would then treat every client as deleted.
+  console.error('Init error (state kept, not saved):', initErr);
+  if (!state || typeof state !== 'object') state = JSON.parse(JSON.stringify(DEFAULT_DATA));
 }
 
 function load() {
@@ -1620,8 +1622,7 @@ function updateFileStatus(text, isError) {
 }
 
 // Rolling snapshot of each client's content — used to detect which clients ACTUALLY changed
-// between save() calls so only those get a fresh _updatedAt stamp. The merge-on-push logic
-// (sbMergeFromServer) uses this stamp to decide which version wins per client.
+// between save() calls so only those get a fresh _updatedAt stamp.
 //
 // CRITICAL: the snapshot is seeded on page LOAD too, not only after the first save. Otherwise
 // the first save would stamp every client as "updated now" — including clients that weren't
@@ -1668,9 +1669,23 @@ function _touchChangedClients() {
 function save() {
   _touchChangedClients();
   const data = JSON.stringify(state);
-  try { localStorage.setItem(STORAGE_KEY, data); } catch (e) {}
+  // Keep a copy of the previous local data if this save drops many clients at once,
+  // so a bad state can never silently replace the only local copy.
+  const _count = (state.clients || []).length + (state.trash || []).length;
+  try {
+    if (_lastStoredCount !== null && _lastStoredCount - _count >= 5) {
+      const _prev = localStorage.getItem(STORAGE_KEY);
+      if (_prev) localStorage.setItem(STORAGE_KEY + '-before-shrink', _prev);
+    }
+  } catch (e) {}
+  _lastStoredCount = _count;
+  // The sync record is written with the data (this tab's pair), so another tab's record can never
+  // be left beside this tab's data.
+  try { localStorage.setItem(STORAGE_KEY, data); sbWriteSyncRecord(); } catch (e) {}
   try { window.name = STORAGE_KEY + '::' + data; } catch (e) {}
   try { sessionStorage.setItem(STORAGE_KEY, data); } catch (e) {}
+  // Settings-only snapshot ring — debounced, so we don't spam the ring on bursty saves.
+  try { _snapshotSettingsDebounced(); } catch (e) {}
   // Debounced write to linked file
   if (fileHandle) {
     if (fileSaveTimeout) clearTimeout(fileSaveTimeout);
@@ -1685,6 +1700,90 @@ function save() {
   // save() (not saveNow()) sit in localStorage and get wiped on the next sbPullState refresh.
   try { if (typeof sbQueueSave === 'function' && typeof SB !== 'undefined' && SB.mode === 'on') sbQueueSave(); } catch (e) {}
   scheduleDonnaExport();
+}
+
+// ============================================================
+// Settings snapshot ring — a local safety net against sync wipes.
+// Every save and every incoming cloud pull records a snapshot of settings,
+// capped at SNAPSHOT_MAX. The user can restore any one from the settings UI.
+// ============================================================
+const SNAPSHOT_KEY = 'mortgage-crm-v1-snapshots';
+const SNAPSHOT_MAX = 30;
+let _snapTimer = null;
+function _snapshotSettingsDebounced() {
+  if (_snapTimer) clearTimeout(_snapTimer);
+  _snapTimer = setTimeout(_snapshotSettingsNow, 1500);
+}
+function _snapshotSettingsNow(reason) {
+  try {
+    if (!state || !state.settings) return;
+    const snap = { at: new Date().toISOString(), reason: reason || 'save', settings: JSON.parse(JSON.stringify(state.settings)) };
+    let arr = [];
+    try { arr = JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]') || []; } catch (e) { arr = []; }
+    // Skip if identical to the most recent snapshot — avoids 20 copies of the same thing.
+    if (arr.length) {
+      try {
+        const prev = JSON.stringify(arr[arr.length - 1].settings);
+        const cur = JSON.stringify(snap.settings);
+        if (prev === cur) return;
+      } catch (e) {}
+    }
+    arr.push(snap);
+    while (arr.length > SNAPSHOT_MAX) arr.shift();
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(arr));
+  } catch (e) { /* snapshots must never break save */ }
+}
+function listSettingsSnapshots() {
+  try { return JSON.parse(localStorage.getItem(SNAPSHOT_KEY) || '[]') || []; } catch (e) { return []; }
+}
+function restoreSettingsSnapshot(index, options) {
+  const arr = listSettingsSnapshots();
+  const snap = arr[index];
+  if (!snap) { alert('הגיבוי לא נמצא.'); return; }
+  const opts = options || {};
+  const scope = opts.scope || 'all'; // 'all' | 'contacts' | 'bankers' | 'appraisers'
+  const label = scope === 'all' ? 'כל ההגדרות' : 'הגדרות ' + scope;
+  if (!confirm('לשחזר ' + label + ' מגיבוי של ' + new Date(snap.at).toLocaleString('he-IL') + '?\n\nהמצב הנוכחי יישמר קודם כגיבוי טרי.')) return;
+  // Snapshot the CURRENT state before overwriting, so the user can undo the restore.
+  _snapshotSettingsNow('pre-restore');
+  if (scope === 'all') {
+    state.settings = JSON.parse(JSON.stringify(snap.settings));
+  } else {
+    if (Array.isArray(snap.settings[scope])) state.settings[scope] = JSON.parse(JSON.stringify(snap.settings[scope]));
+  }
+  save();
+  try { renderSettings(); } catch (e) {}
+  alert('✓ שוחזר.');
+}
+// UI: a modal that lists all snapshots with timestamp and quick restore buttons.
+function openSettingsSnapshotsDialog() {
+  const arr = listSettingsSnapshots();
+  if (!arr.length) { alert('אין גיבויים עדיין. הם נוצרים אוטומטית בכל שמירה וכל סנכרון.'); return; }
+  const rows = arr.slice().reverse().map((s, visIdx) => {
+    const realIdx = arr.length - 1 - visIdx;
+    const nContacts = (s.settings.contacts || []).length;
+    const nBankers = (s.settings.bankers || []).length;
+    const nAppraisers = (s.settings.appraisers || []).length;
+    const when = new Date(s.at).toLocaleString('he-IL');
+    return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;background:#f8fafc">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+        <div><b>${escapeHtml(when)}</b> <span style="color:#64748b;font-size:12px">· ${escapeHtml(s.reason || '')}</span></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn small" onclick="restoreSettingsSnapshot(${realIdx},{scope:'contacts'})">שחזר אנשי קשר</button>
+          <button class="btn small" onclick="restoreSettingsSnapshot(${realIdx},{scope:'bankers'})">שחזר בנקאים</button>
+          <button class="btn small" onclick="restoreSettingsSnapshot(${realIdx},{scope:'appraisers'})">שחזר שמאים</button>
+          <button class="btn small" style="background:#dc2626;color:#fff" onclick="restoreSettingsSnapshot(${realIdx},{scope:'all'})">שחזר הכל</button>
+        </div>
+      </div>
+      <div style="font-size:12px;color:#475569;margin-top:6px">${nContacts} אנשי קשר · ${nBankers} בנקאים · ${nAppraisers} שמאים</div>
+    </div>`;
+  }).join('');
+  showModal(`
+    <h2 class="modal-title">🛡️ גיבויים אוטומטיים של הגדרות</h2>
+    <div style="font-size:13px;color:#475569;margin-bottom:10px">כל שמירה וכל סנכרון יוצרים גיבוי של אנשי הקשר, הבנקאים, השמאים ושאר ההגדרות. שמור עד 30 גרסאות אחרונות. בחר גרסה ושחזר קטגוריה ספציפית או הכל.</div>
+    <div style="max-height:60vh;overflow:auto">${rows}</div>
+    <div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn" onclick="closeModal()">סגור</button></div>
+  `);
 }
 
 // ============================================================
@@ -2104,7 +2203,9 @@ function newClient(data) {
     approvals: [],
     requiresAppraisal: requiresAppraisal,
     stage: 'lead',
-    createdAt: t,
+    // "תאריך פתיחת תיק" נקבע רק כשכל הניירת מסומנת לא-pending (או ידנית בטופס).
+    // עד אז הלקוח מוגדר ליד, וה-counter של "מהיות לקוח" מציג "עדיין ליד".
+    createdAt: null,
     leadAt: t,
     clientAt: null,
     stageEnteredAt: t,
@@ -3017,6 +3118,8 @@ let selectedClientIds = new Set();
 function avgTimeInStage(stageId) {
   let total = 0, count = 0;
   state.clients.forEach(c => {
+    // Leads on hold are not counted in ANY average (owner's rule) — they sit idle by design.
+    if (c.leadWaiting) return;
     const history = c.stageHistory || [];
     for (let i = 0; i < history.length; i++) {
       if (history[i].stage !== stageId) continue;
@@ -4132,13 +4235,6 @@ function linksAll() {
   const added = Object.values(saved).sort((a, b) => String(b.id).localeCompare(String(a.id)));
   return added.concat(seeded).filter(l => l && !l.deleted);
 }
-function linksMerge(local, remote) {
-  const out = Object.assign({}, remote || {});
-  Object.keys(local || {}).forEach(id => {
-    if (!out[id] || String(local[id].at || '') >= String(out[id].at || '')) out[id] = local[id];
-  });
-  return out;
-}
 function linksStore(item) {
   if (!state.links) state.links = {};
   state.links[item.id] = Object.assign({}, item, { at: new Date().toISOString() });
@@ -4260,6 +4356,10 @@ function linksDelete(id) {
 // so a tile's count always equals the rows in its dialog.
 function _dashFilteredClients() {
   return state.clients.filter(c => {
+    // "לידים בהמתנה" — not counted anywhere, in any statistic or control panel.
+    // The only place they surface is the Leads tab with the "בהמתנה" chip. This is the
+    // owner's explicit rule — they clutter stuck / stage averages / totals otherwise.
+    if (c.leadWaiting) return false;
     if (dashFilter.year !== 'all') {
       const yr = c.leadAt ? new Date(c.leadAt).getFullYear() : (c.createdAt ? new Date(c.createdAt).getFullYear() : null);
       if (String(yr) !== dashFilter.year) return false;
@@ -4370,16 +4470,20 @@ function renderDashboard() {
     avg: avgTimeInStage(s.id)
   }));
 
-  // Top bankers by client count — from the first stage where a banker name was assigned
+  // Top bankers by ACTIVE client count — leaderboard counts only files still in progress.
+  // Executed files (stage === 'execution') and archived (stage === 'archive') are excluded here,
+  // but the "click banker → see all clients" dialog still lists them under their own tabs.
   const bankerCount = {};
-  // Same rule as openBankerClientsDialog (_bankerCreditOf), so the count equals the dialog's rows.
   state.clients.forEach(c => {
+    if (c.stage === 'archive' || c.stage === 'execution') return;
     _bankerCreditOf(c).ids.forEach(id => { bankerCount[id] = (bankerCount[id] || 0) + 1; });
   });
   (state.settings.bankers || []).forEach(b => { if (!(b.id in bankerCount)) bankerCount[b.id] = 0; });
   const topBankers = Object.entries(bankerCount).sort((a,b) => b[1]-a[1]).map(([id, cnt]) => {
     const b = state.settings.bankers.find(x => x.id === id);
-    return { id, name: b?b.name:'—', bank: b?b.bank:'', count: cnt };
+    // Banker deleted from settings but clients still reference them — flag as phantom
+    // so the leaderboard doesn't show a blank "—" line.
+    return { id, name: b ? b.name : '⚠️ בנקאי שנמחק', bank: b ? b.bank : 'לחץ לצפייה בתיקים לשיוך מחדש', count: cnt, orphan: !b };
   });
 
   // Top appraisers by client count (from sentToAppraiserIds)
@@ -4390,15 +4494,17 @@ function renderDashboard() {
     });
   });
   (state.settings.appraisers || []).forEach(a => { if (!(a.id in appraiserCount)) appraiserCount[a.id] = 0; });
-  // "Active" = sent to this appraiser, not archived, appraisal not received yet
+  // "Active" = sent to this appraiser, not archived, not executed, appraisal not received yet
   const appraiserActive = {};
   state.clients.forEach(c => {
-    if (c.stage === 'archive' || _appraisalReceived(c)) return;
+    if (c.stage === 'archive' || c.stage === 'execution' || _appraisalReceived(c)) return;
     new Set(c.sentToAppraiserIds || []).forEach(id => { appraiserActive[id] = (appraiserActive[id] || 0) + 1; });
   });
   const topAppraisers = Object.entries(appraiserCount).sort((a,b) => ((appraiserActive[b[0]]||0) - (appraiserActive[a[0]]||0)) || (b[1]-a[1])).map(([id, cnt]) => {
     const a = state.settings.appraisers.find(x => x.id === id);
-    return { id, name: a?a.name:'—', email: a?a.email:'', count: cnt, active: appraiserActive[id] || 0 };
+    // Appraiser deleted from settings but clients still reference them — flag as phantom
+    // so the leaderboard doesn't show a blank "—" line.
+    return { id, name: a ? a.name : '⚠️ שמאי שנמחק', email: a ? a.email : 'לחץ לצפייה בתיקים לשיוך מחדש', count: cnt, active: appraiserActive[id] || 0, orphan: !a };
   });
 
   const _dashSubTabsHtml = `
@@ -4410,10 +4516,10 @@ function renderDashboard() {
   if (dashSubTab === 'executed') {
     // Executed-deals dashboard — use the same stats panel the clients tab shows when drilled down.
     // We force it to render by passing ['execution','archive'] as the stage filter.
-    el.innerHTML = _dashSubTabsHtml + _executionStatsPanelHtml(state.clients || [], ['execution','archive']);
+    el.innerHTML = (typeof renderOrphansBanner === 'function' ? renderOrphansBanner() : '') + _dashSubTabsHtml + _executionStatsPanelHtml(state.clients || [], ['execution','archive']);
     return;
   }
-  el.innerHTML = _dashSubTabsHtml + `
+  el.innerHTML = (typeof renderOrphansBanner === 'function' ? renderOrphansBanner() : '') + _dashSubTabsHtml + `
     <div class="panel dashboard-stats-panel">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <h2 class="panel-title" style="margin:0">📊 סטטיסטיקות</h2>
@@ -4449,12 +4555,11 @@ function renderDashboard() {
           <div class="timer-label">פעילים</div>
           <div class="timer-value" style="color:var(--accent)">${active}</div>
           ${(() => {
-            const leadsActive = filteredClients.filter(c => c.stage === 'lead' && !c.leadWaiting).length;
-            const leadsWaiting = filteredClients.filter(c => c.stage === 'lead' && c.leadWaiting).length;
+            // leadWaiting already filtered out by _dashFilteredClients — leads here are the active ones only.
+            const leadsActive = filteredClients.filter(c => c.stage === 'lead').length;
             const clientsActive = filteredClients.filter(c => c.stage !== 'lead' && c.stage !== 'archive').length;
             return `<div style="margin-top:6px;display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--muted)">
               <div style="display:flex;justify-content:space-between"><span>📞 לידים</span><strong style="color:#334155">${leadsActive}</strong></div>
-              <div style="display:flex;justify-content:space-between"><span>🕐 לידים בהמתנה</span><strong style="color:#334155">${leadsWaiting}</strong></div>
               <div style="display:flex;justify-content:space-between"><span>👤 לקוחות</span><strong style="color:#334155">${clientsActive}</strong></div>
             </div>`;
           })()}
@@ -4741,7 +4846,7 @@ function renderDashboard() {
           <div style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;border-bottom:1px solid var(--border);cursor:pointer" onclick="openBankerClientsDialog('${b.id}')" title="הצג תיקים אצל בנקאי זה">
             <span style="width:24px;font-weight:700;color:var(--muted)">${i+1}.</span>
             <span style="flex:1"><strong style="color:var(--accent)">${escapeHtml(b.name)}</strong>${b.bank?' · '+escapeHtml(b.bank):''}</span>
-            <span style="background:var(--accent);color:white;padding:2px 10px;border-radius:999px;font-weight:700">${b.count} תיקים</span>
+            <span style="background:var(--accent);color:white;padding:2px 10px;border-radius:999px;font-weight:700">${b.count} פעילים</span>
           </div>
         `).join('') : '<div class="empty" style="padding:12px">אין תיקים משויכים לבנקאים</div>'}
       </div>
@@ -5970,8 +6075,22 @@ function renderClientDetail() {
         </div>
         <div class="timer-card">
           <div class="timer-label">מהיות לקוח</div>
-          <div class="timer-value">${c.clientAt ? (daysBetween(c.clientAt, clientClockEnd(c))+' ימים'+(clientClockEnd(c) ? ' ⛳' : '')) : '—'}</div>
-          <div class="timer-sub">${c.clientAt ? (clientClockEnd(c) ? 'עד כניסה לביצוע' : 'מ־'+fmtShort(c.clientAt)) : 'עדיין ליד'}</div>
+          <div class="timer-value">${(() => {
+            // "ימים של לקוח" נספר מ"תאריך פתיחת תיק" (c.createdAt). הוא נקבע אוטומטית
+            // כשכל הניירת מסומנת (לא pending) או ידנית בטופס. עד אז — "עדיין ליד".
+            if (!c.createdAt) return '—';
+            const startMs = new Date(c.createdAt).getTime();
+            if (startMs > Date.now()) return 'עדיין ליד';
+            const d = Math.max(0, daysBetween(c.createdAt, clientClockEnd(c)));
+            return d + ' ימים' + (clientClockEnd(c) ? ' ⛳' : '');
+          })()}</div>
+          <div class="timer-sub">${(() => {
+            if (!c.createdAt) return 'עדיין משלים ניירת';
+            const startMs = new Date(c.createdAt).getTime();
+            if (startMs > Date.now()) return 'יהפוך לקוח ב־' + fmtShort(c.createdAt);
+            if (clientClockEnd(c)) return 'עד כניסה לביצוע (' + fmtShort(clientClockEnd(c)) + ')';
+            return 'מ־' + fmtShort(c.createdAt);
+          })()}</div>
         </div>
       </div>
 
@@ -9005,6 +9124,12 @@ function setTaskStatus(clientId, taskId, status) {
   if (status === 'done') ensureExecSignTask(c, t);
   const advanced = autoAdvanceIfStageComplete(c);
   save();
+  // If this task mirrors a chat message, push "בוצע" to the client immediately instead
+  // of waiting for the next chatPoll tick. Fire-and-forget; the scan has its own lock + DB
+  // dedup, so a near-simultaneous poll won't post a duplicate.
+  if (status === 'done' && t.chatMsgId && !t.chatDoneSent && typeof chatTaskDoneScan === 'function' && typeof portalOn === 'function' && portalOn()) {
+    try { chatTaskDoneScan(); } catch (e) {}
+  }
   // Done-celebration — brief visual confirmation then move the task to the bottom.
   // Delays the re-render by 1s so the user actually sees "it worked" before the row disappears.
   if (status === 'done') {
@@ -10403,6 +10528,11 @@ function setReqStatus(clientId, reqId, status) {
   if (!stillPending && c.missingDocsRequestSentAt) {
     c.missingDocsRequestSentAt = null;
     c.missingDocsFollowUpAt = null;
+  }
+  // Auto-set "תאריך פתיחת תיק" כשכל הניירת הושלמה — זו נקודת המעבר מליד ללקוח.
+  // רק אם createdAt עדיין ריק (מכבד עריכות ידניות ולקוחות ותיקים).
+  if (!stillPending && (c.requirements || []).length > 0 && !c.createdAt) {
+    c.createdAt = r._updatedAt || new Date().toISOString();
   }
   const advanced = autoAdvanceIfStageComplete(c);
   save();
@@ -12810,9 +12940,6 @@ function closeModal() {
   // keep the lead in 'lead' stage (don't consume the pending flag on submit failure/cancel).
   pendingCloseLeadId = null;
   pendingCloseLeadTaskId = null;
-  // Apply any remote state that arrived while a modal was open — we deferred it so an
-  // in-flight edit wouldn't be wiped by a pull.
-  try { if (typeof _flushPendingRemoteState === 'function') _flushPendingRemoteState(); } catch (e) {}
 }
 
 // ============================
@@ -12929,18 +13056,6 @@ function closeModal() {
 function _isModalOpen() {
   const bd = document.getElementById('modalBackdrop');
   return !!(bd && bd.classList.contains('open'));
-}
-let _pendingRemoteState = null;
-function _flushPendingRemoteState() {
-  if (!_pendingRemoteState) return;
-  const s = _pendingRemoteState;
-  _pendingRemoteState = null;
-  // CRITICAL FIX: if the user saved WHILE the modal was open, the pending remote state is from
-  // BEFORE their save — applying it would revert the save. We ALREADY pushed our fresh state to
-  // the cloud via sbQueueSave, so the next scheduled pull will bring the authoritative merged state.
-  // Just drop the stale pending snapshot here. For the mid-modal "oh another device edited this"
-  // scenario, the normal 30s periodic pull (sbPullState) will fetch cloud again and merge correctly.
-  try { if (typeof renderAll === 'function') renderAll(); } catch (e) {}
 }
 document.getElementById('modalBackdrop').addEventListener('click', (e) => {
   if (e.target.id !== 'modalBackdrop') return;
@@ -13136,8 +13251,8 @@ function openNewClientModal(editClient, warningMessage) {
           <div style="font-weight:600;font-size:12px;color:var(--muted);margin-bottom:6px">📅 תאריכי התיק</div>
           <div class="form-row" style="gap:10px">
             <div class="form-group" style="flex:1;margin-bottom:0">
-              <label style="font-size:12px">תאריך פתיחת תיק</label>
-              <input id="fCreatedDate" type="date" max="${todayLocal()}" value="${todayLocal()}">
+              <label style="font-size:12px" title="נקבע אוטומטית כשכל הניירת מושלמת. אפשר לשנות ידנית.">תאריך פתיחת תיק <span style="font-size:10px;color:var(--muted);font-weight:400">(אוטו׳ בסיום ניירת)</span></label>
+              <input id="fCreatedDate" type="date" max="${todayLocal()}" value="">
             </div>
             <div class="form-group" style="flex:1;margin-bottom:0">
               <label style="font-size:12px">תאריך יעד</label>
@@ -16537,9 +16652,11 @@ function submitNewClient() {
   }
   const createdDateStr = document.getElementById('fCreatedDate').value;
   const todayStr = todayLocal();
+  // createdDateStr ריק → createdAt נשאר null (הלקוח "עדיין ליד" עד השלמת ניירת / קביעה ידנית).
+  // תאריך בעבר → משתמש בו. תאריך עתידי → מתעלם (יוגדר אוטומטית בהמשך).
   const createdAtISO = (createdDateStr && createdDateStr <= todayStr)
     ? new Date(createdDateStr + 'T09:00:00').toISOString()
-    : new Date().toISOString();
+    : null;
 
   const data = {
     name: name1 + (isCouple && borrowers[1].name ? ' ו' + borrowers[1].name : ''),
@@ -18839,7 +18956,8 @@ function openBankerClientsDialog(bankerId) {
   if (!b) return;
   const all = state.clients.filter(c => _bankerCreditOf(c).ids.includes(bankerId));
   const kindTag = { final: ['סופי', '#2563eb'], handling: ['מטפל', '#16a34a'], submitted: ['הוגש', '#64748b'] };
-  const active = all.filter(c => c.stage !== 'archive');
+  const active = all.filter(c => c.stage !== 'archive' && c.stage !== 'execution');
+  const executed = all.filter(c => c.stage === 'execution');
   const archived = all.filter(c => c.stage === 'archive');
   const renderClientRow = (c) => {
     const missing = c.requirements.filter(r => r.status === 'pending').length;
@@ -18859,10 +18977,12 @@ function openBankerClientsDialog(bankerId) {
   document.getElementById('modalContent').style.maxWidth = '760px';
   showModal(`
     <h2 class="modal-title">🏦 ${escapeHtml(b.name)}${b.bank?' · '+escapeHtml(b.bank):''}${b.branch?' · סניף '+escapeHtml(b.branch):''}</h2>
-    <div style="color:var(--muted);font-size:13px;margin-bottom:10px">${active.length} תיקים פעילים · ${archived.length} בארכיון</div>
-    <div style="font-weight:700;margin:12px 0 6px;color:var(--accent)">🟢 תיקים פעילים (${active.length})</div>
+    <div style="color:var(--muted);font-size:13px;margin-bottom:10px">${active.length} פעיל · ${executed.length} בוצע · ${archived.length} בארכיון</div>
+    <div style="font-weight:700;margin:12px 0 6px;color:var(--accent)">🟢 פעיל (${active.length})</div>
     ${active.length === 0 ? '<div class="empty" style="padding:16px">אין תיקים פעילים</div>' : `<div style="max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:8px">${active.map(renderClientRow).join('')}</div>`}
-    <div style="font-weight:700;margin:16px 0 6px;color:var(--archive)">📦 בארכיון (${archived.length})</div>
+    <div style="font-weight:700;margin:16px 0 6px;color:#16a34a">✅ תיק שכבר בוצע (${executed.length})</div>
+    ${executed.length === 0 ? '<div class="empty" style="padding:16px">אין תיקים שבוצעו</div>' : `<div style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:8px">${executed.map(renderClientRow).join('')}</div>`}
+    <div style="font-weight:700;margin:16px 0 6px;color:var(--archive)">📦 ארכיון (${archived.length})</div>
     ${archived.length === 0 ? '<div class="empty" style="padding:16px">אין תיקים בארכיון</div>' : `<div style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;opacity:0.85">${archived.map(renderClientRow).join('')}</div>`}
     <div class="modal-actions">
       <button class="btn secondary" onclick="closeModal()">סגור</button>
@@ -18919,7 +19039,8 @@ function openAppraiserMessageDialog(appraiserId, clientId, type) {
   if (!a || !c) return;
   const greeting = greetingByTime();
   const propLabel = propertyValueLabel(c);
-  const _av = { greeting: greeting, appraiserName: a.name, name: c.name, address: c.propertyAddress || '' };
+  const _fullAddr = [c.propertyAddress, c.propertyCity].filter(Boolean).join(', ');
+  const _av = { greeting: greeting, appraiserName: a.name, name: c.name, address: _fullAddr };
   const _afu = fillEmailTpl('appraiserFollowUp', _av, {});
   const templateFollow = _afu.body;
   const templateFree = fillEmailTpl('appraiserFree', _av, {}).body;
@@ -19019,7 +19140,7 @@ function openBankerMessageDialog(bankerId, clientId, type) {
     ${type==='email'?`
     <div class="form-group">
       <label>נושא</label>
-      <input id="bmSubject" value="${escapeAttr('לקוח ' + c.name + ' — בקשה')}">
+      <input id="bmSubject" value="${escapeAttr('לקוח ' + c.name + (((c.borrowers && c.borrowers[0] && (c.borrowers[0].idNumber || c.borrowers[0].tz)) || c.idNumber) ? ' ת.ז. ' + ((c.borrowers && c.borrowers[0] && (c.borrowers[0].idNumber || c.borrowers[0].tz)) || c.idNumber) : '') + ' — בקשה')}">
     </div>`:''}
     <div class="form-group">
       <label>הודעה</label>
@@ -19665,6 +19786,9 @@ function buildMorningBriefing() {
 
   state.clients.forEach(c => {
     if (c.stage === 'archive' || c.stage === 'execution') return;
+    // Leads on hold — invisible to morning briefing. The owner's rule: only the
+    // Leads tab under the "בהמתנה" chip sees them. No stuck / attention / due-today lines.
+    if (c.leadWaiting) return;
     const daysStage = daysBetween(c.stageEnteredAt);
     const openTasks = (c.tasks || []).filter(t => (t.status||'active') !== 'done');
     const overdueTask = openTasks.find(t => t.reminderAt && new Date(t.reminderAt) < now);
@@ -20106,7 +20230,13 @@ function renderGlobalSearchResults() {
     if (dd.secondHand) fields.push(dd.secondHand.sellerName, dd.secondHand.buyerLawyer, dd.secondHand.sellerLawyer);
     if (dd.firstHand) fields.push(dd.firstHand.contractor, dd.firstHand.buyerLawyer, dd.firstHand.contractorLawyer);
     if (dd.tenant) fields.push(dd.tenant.name, dd.tenant.phone);
-    if (c.bankerId) { const b = state.settings.bankers.find(x=>x.id===c.bankerId); if(b) fields.push(b.name, b.bank); }
+    // Search by banker name/bank — BOTH primary (bankerId) and secondary (bankerId2).
+    // Earlier only bankerId was indexed, so clients with the banker as secondary were invisible when searching by banker name.
+    [c.bankerId, c.bankerId2].forEach(bid => {
+      if (!bid) return;
+      const b = state.settings.bankers.find(x => x.id === bid);
+      if (b) fields.push(b.name, b.bank);
+    });
     const deep = { a: [], n: 0 }; _gsDeepText(c, deep, 0);
     const hay = fields.map(f => (f||'').toString().toLowerCase()).join(' | ') + ' | ' + deep.a.join(' | ').toLowerCase();
     if (hay.includes(q)) return true;
@@ -20197,7 +20327,7 @@ function cloneClient(id) {
     appraisalSentStatus: 'active',
     requiresAppraisal: true,
     stage: 'lead',
-    createdAt: t,
+    createdAt: null,
     leadAt: t,
     clientAt: null,
     stageEnteredAt: t,
@@ -21147,6 +21277,13 @@ function renderSnapshotsSection() {
       </div>`}
       <div style="margin-top:14px;padding:10px;background:#f0fdf4;border:1px solid #86efac;border-radius:8px;font-size:12px;color:#166534">
         <strong>הגנה חדשה שהתווספה:</strong> בכל שמירה, לפני דחיפה לענן — המערכת מושכת קודם את ה-state מהענן ומאחדת לקוחות שחסרים אצלך. זה מונע את התרחיש שלקוח שיצרת במכשיר אחר נמחק בגלל שמכשיר אחר דחף state ישן.
+      </div>
+      <div style="margin-top:14px;padding:12px;background:#eff6ff;border:1px solid #93c5fd;border-radius:8px">
+        <h3 style="margin:0 0 6px;font-size:14px;color:#1e3a8a">🛡️ גיבוי נפרד של ההגדרות (אנשי קשר / בנקאים / שמאים / תבניות)</h3>
+        <div style="font-size:12px;color:#334155;margin-bottom:8px;line-height:1.5">
+          בנוסף לגיבוי המלא למעלה — שמור גיבוי ייעודי שנוצר אוטומטית בכל שמירה וכל סנכרון. 30 גרסאות אחרונות. אפשר לשחזר קטגוריה בלבד (למשל רק אנשי קשר) בלי לדרוס את שאר העבודה.
+        </div>
+        <button class="btn" onclick="openSettingsSnapshotsDialog()" style="background:#1d4ed8;color:#fff">🛡️ פתח גיבויים של הגדרות</button>
       </div>
     </div>
   `;
@@ -22157,24 +22294,48 @@ function addContact() {
   const notes = (document.getElementById('newContactNotes').value || '').trim();
   if (!name) { alert('שם חובה'); return; }
 
+  const _createdAt = now();
+  let _addedKind = 'contact';
   if (category === 'בנקאי') {
     const bank = ((document.getElementById('newBankerBankInp')||{}).value || '').trim();
     const branch = ((document.getElementById('newBankerBranchInp')||{}).value || '').trim();
     if (!Array.isArray(state.settings.bankers)) state.settings.bankers = [];
-    state.settings.bankers.push({ id: uid(), name, gender, bank, branch, branchAddress: '', phone: mobile || phone, mobile, phone2: phone, email, notes });
+    state.settings.bankers.push({ id: uid(), name, gender, bank, branch, branchAddress: '', phone: mobile || phone, mobile, phone2: phone, email, notes, createdAt: _createdAt, _updatedAt: _createdAt });
+    _addedKind = 'בנקאי';
   } else if (category === 'שמאי') {
     if (!Array.isArray(state.settings.appraisers)) state.settings.appraisers = [];
-    state.settings.appraisers.push({ id: uid(), name, gender, phone: mobile || phone, mobile, phone2: phone, email, notes });
+    state.settings.appraisers.push({ id: uid(), name, gender, phone: mobile || phone, mobile, phone2: phone, email, notes, createdAt: _createdAt, _updatedAt: _createdAt });
+    _addedKind = 'שמאי';
   } else {
     if (!Array.isArray(state.settings.contacts)) state.settings.contacts = [];
-    state.settings.contacts.push({ id: uid(), name, category, gender, mobile, phone, email, company, notes });
+    state.settings.contacts.push({ id: uid(), name, category, gender, mobile, phone, email, company, notes, createdAt: _createdAt, _updatedAt: _createdAt });
+    _addedKind = category || 'איש קשר';
   }
   save();
   renderSettings();
+  // Visible confirmation — so "I added him" is never a mystery again.
+  try { showAddedToast(_addedKind + ' נוסף: ' + name); } catch (e) {}
+}
+
+// Small green toast that confirms an addition. Shows for ~2.5s and auto-removes.
+function showAddedToast(msg) {
+  let el = document.getElementById('addedToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'addedToast';
+    el.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:99999;background:#16a34a;color:#fff;padding:10px 16px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);font-weight:600;font-size:14px;direction:rtl;display:flex;align-items:center;gap:8px;transition:opacity .25s';
+    document.body.appendChild(el);
+  }
+  el.innerHTML = '✓ ' + escapeHtml(msg);
+  el.style.opacity = '1';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.opacity = '0'; setTimeout(() => { if (el && el.parentNode) el.parentNode.removeChild(el); }, 300); }, 2500);
 }
 
 function removeContact(idx) {
   if (!confirm('למחוק את איש הקשר?')) return;
+  const ct = (state.settings.contacts || [])[idx];
+  if (typeof _logDeletion === 'function') _logDeletion('contact', ct && ct.id, ct ? (ct.name || '') : '', 'ui');
   state.settings.contacts.splice(idx, 1);
   save();
   renderSettings();
@@ -22957,11 +23118,83 @@ function addAppraiser() {
   const email = document.getElementById('newAppraiserEmail').value.trim();
   const notes = document.getElementById('newAppraiserNotes').value.trim();
   if (!name) { alert('שם השמאי חובה'); return; }
-  state.settings.appraisers.push({ id: uid(), name, phone, email, notes });
+  const _ca = now();
+  state.settings.appraisers.push({ id: uid(), name, phone, email, notes, createdAt: _ca, _updatedAt: _ca });
   save(); renderSettings();
+  try { showAddedToast('שמאי נוסף: ' + name); } catch(e){}
 }
+// === Deletion log + orphan audit =========================================
+// Every removal of a settings record (banker/appraiser/contact) is written here
+// with time + what + why. If data "disappears" in the future, the log is the
+// paper trail. Also used by auditOrphans() to show warnings on the dashboard.
+function _logDeletion(kind, id, name, source) {
+  if (!state.settings.deletionLog) state.settings.deletionLog = [];
+  state.settings.deletionLog.push({
+    at: new Date().toISOString(),
+    kind: kind,            // 'banker' | 'appraiser' | 'contact' | 'client'
+    id: id || null,
+    name: name || '',
+    source: source || 'ui' // 'ui' = user clicked delete; 'sync' = came from supabase sync wipe; 'script' = console
+  });
+  // Cap at last 500 entries so it doesn't bloat the save payload forever.
+  if (state.settings.deletionLog.length > 500) {
+    state.settings.deletionLog = state.settings.deletionLog.slice(-500);
+  }
+}
+
+// Scans ALL data for orphan references (settings records that vanished but are
+// still referenced by clients). Returns a structured report; the dashboard
+// renders a red banner when anything is non-empty.
+function auditOrphans() {
+  const bankersById = new Set((state.settings.bankers || []).map(b => b.id));
+  const appraisersById = new Set((state.settings.appraisers || []).map(a => a.id));
+  const orphanBankers = {}; // id -> [clientNames]
+  const orphanAppraisers = {}; // id -> [clientNames]
+  (state.clients || []).forEach(c => {
+    [c.bankerId, c.bankerId2].forEach(bid => {
+      if (bid && !bankersById.has(bid)) {
+        (orphanBankers[bid] = orphanBankers[bid] || []).push(c.name || '(ללא שם)');
+      }
+    });
+    (c.sentToAppraiserIds || []).forEach(aid => {
+      if (aid && !appraisersById.has(aid)) {
+        (orphanAppraisers[aid] = orphanAppraisers[aid] || []).push(c.name || '(ללא שם)');
+      }
+    });
+  });
+  const bankerReport = Object.keys(orphanBankers).map(id => ({ id, clients: orphanBankers[id] }));
+  const appraiserReport = Object.keys(orphanAppraisers).map(id => ({ id, clients: orphanAppraisers[id] }));
+  return {
+    bankers: bankerReport,
+    appraisers: appraiserReport,
+    total: bankerReport.length + appraiserReport.length,
+    log: (state.settings.deletionLog || []).slice(-20).reverse() // last 20, newest first
+  };
+}
+window.auditOrphans = auditOrphans; // expose for console
+
+// Renders the warning banner shown at the top of the dashboard when orphans exist.
+function renderOrphansBanner() {
+  const r = auditOrphans();
+  if (r.total === 0) return '';
+  const lines = [];
+  if (r.bankers.length) {
+    lines.push(`<li><strong>${r.bankers.length} בנקאי${r.bankers.length>1?'ם':''} שנמחקו</strong> — עדיין משויכים ל-${r.bankers.reduce((s,x)=>s+x.clients.length,0)} תיקים: ${r.bankers.map(b => b.clients.join(', ')).join(' · ')}</li>`);
+  }
+  if (r.appraisers.length) {
+    lines.push(`<li><strong>${r.appraisers.length} שמאי${r.appraisers.length>1?'ם':''} שנמחקו</strong> — עדיין בהיסטוריה של ${r.appraisers.reduce((s,x)=>s+x.clients.length,0)} תיקים: ${r.appraisers.map(a => a.clients.join(', ')).join(' · ')}</li>`);
+  }
+  return `<div style="background:#fef2f2;border:2px solid #dc2626;padding:12px 16px;border-radius:10px;margin-bottom:14px;color:#7f1d1d">
+    <div style="font-weight:700;font-size:14px;margin-bottom:6px">⚠️ התראת שלמות נתונים</div>
+    <ul style="margin:0;padding-inline-start:20px;font-size:13px;line-height:1.7">${lines.join('')}</ul>
+    <div style="margin-top:8px;font-size:11px;color:#991b1b">הדביקי בקונסולה <code>auditOrphans()</code> לפירוט מלא, או השתמשי בסקריפט השחזור שדונה שלחה.</div>
+  </div>`;
+}
+
 function removeAppraiser(id) {
   if (!confirm('למחוק את השמאי?')) return;
+  const a = (state.settings.appraisers || []).find(x => x.id === id);
+  _logDeletion('appraiser', id, a ? a.name : '', 'ui');
   state.settings.appraisers = state.settings.appraisers.filter(a => a.id !== id);
   save(); renderSettings();
 }
@@ -22999,12 +23232,16 @@ function addBanker() {
   const phone = document.getElementById('newBankerPhone').value.trim();
   const email = document.getElementById('newBankerEmail').value.trim();
   if (!name) { alert('שם הבנקאי חובה'); return; }
-  state.settings.bankers.push({ id: uid(), name, gender, bank, branch, branchAddress, phone, email });
+  const _ca = now();
+  state.settings.bankers.push({ id: uid(), name, gender, bank, branch, branchAddress, phone, email, createdAt: _ca, _updatedAt: _ca });
   save(); renderSettings();
+  try { showAddedToast('בנקאי נוסף: ' + name); } catch(e){}
 }
 
 function removeBanker(id) {
   if (!confirm('למחוק את הבנקאי?')) return;
+  const b = (state.settings.bankers || []).find(x => x.id === id);
+  _logDeletion('banker', id, b ? b.name : '', 'ui');
   state.settings.bankers = state.settings.bankers.filter(b => b.id !== id);
   // Clear from clients
   state.clients.forEach(c => { if (c.bankerId === id) c.bankerId = ''; if (c.bankerId2 === id) c.bankerId2 = ''; });
@@ -23303,11 +23540,20 @@ async function sbRefresh(){
     body:JSON.stringify({refresh_token:old.refresh_token})});
   var body=await r.json();
   if(!r.ok){
-    // Token expired/revoked — mark session dead and alert the user explicitly rather than silently
+    // Token expired/revoked — mark session dead so we don't keep hammering with stale creds.
     sbSaveSession(null);
     SB.mode = 'off';
-    sbBadge('err','פג תוקף — עובד מקומית');
-    // הושתק זמנית בזמן התקלה בסופרבייס — האזהרה הקופצת הייתה מעצבנת ולא עזרה
+    sbBadge('err','פג תוקף — התחבר מחדש');
+    // Auto-open the sign-in modal ONCE per page load. Clicking "אחר כך" won't re-prompt from
+    // the same load — the sync badge keeps indicating the issue, and the user can click it.
+    // This replaces the old silenced popup that just left the user confused why sync stopped.
+    try {
+      if (!window._sbAutoLoginShown && typeof sbLoginOpen === 'function' &&
+          !(typeof _isModalOpen === 'function' && _isModalOpen())) {
+        window._sbAutoLoginShown = true;
+        setTimeout(function(){ try { sbLoginOpen('פג תוקף הסשן — התחבר מחדש כדי להמשיך סנכרון.'); } catch(e){} }, 300);
+      }
+    } catch(e){}
     return null;
   }
   sbApplySession(body);return body;
@@ -23323,140 +23569,13 @@ function sbApplySession(s){
 async function sbSignOut(){
   try{if(SB.token)await fetch(SB_URL+'/auth/v1/logout',{method:'POST',headers:sbHdrs(true)});}catch(e){}
   if(SB.ws){try{SB.ws.close()}catch(e){}SB.ws=null}
-  clearTimeout(SB.refresh);clearTimeout(SB.saveTimer);
+  clearTimeout(SB.refresh);clearTimeout(_sbSaveTimer);
   SB.token=null;SB.user=null;SB.mode='off';
   sbSaveSession(null);
   location.reload();
 }
 
-async function sbFetchState(){
-  var r=await fetch(SB_URL+'/rest/v1/'+SB_TABLE+'?id=eq.1&select=state,updated_at,updated_by',
-    {headers:sbHdrs(true)});
-  // Auto-refresh on 401 (expired token) and retry once
-  if(r.status===401 && !(await _sbIsClockReject(r))){
-    try { await sbRefresh(); } catch(e){}
-    r=await fetch(SB_URL+'/rest/v1/'+SB_TABLE+'?id=eq.1&select=state,updated_at,updated_by',
-      {headers:sbHdrs(true)});
-  }
-  if(!r.ok){
-    var _tt = '';
-    try { _tt = await r.text(); } catch(e){}
-    throw new Error('טעינה נכשלה ('+r.status+') '+_tt.slice(0,150));
-  }
-  var rows=await r.json();
-  if(!rows.length)return {state:null,updated_at:null};
-  return {state:rows[0].state,updated_at:rows[0].updated_at,updated_by:rows[0].updated_by};
-}
-// בדיקה זולה (כמה בתים) אם המצב בשרת השתנה — חוסך הורדה של כל המצב בכל משיכה/שמירה
-async function sbFetchMeta(){
-  var u=SB_URL+'/rest/v1/'+SB_TABLE+'?id=eq.1&select=updated_at,updated_by';
-  var r=await fetch(u,{headers:sbHdrs(true)});
-  if(r.status===401 && !(await _sbIsClockReject(r))){ try{ await sbRefresh(); }catch(e){} r=await fetch(u,{headers:sbHdrs(true)}); }
-  if(!r.ok)return null;
-  var rows=await r.json();
-  return rows.length?rows[0]:null;
-}
-// Merge-before-push: fetch the latest server state, merge locally, and remember the server's
-// updated_at as our "known version" — used as a precondition on the subsequent PATCH so a
-// concurrent write from another device is detected and we retry instead of silently clobbering it.
-async function sbMergeFromServer(){
-  try{
-    var _m = await sbFetchMeta();
-    if (_m && SB.rowUpdated && _m.updated_at === SB.rowUpdated) return; // אין שינוי בשרת — אין מה למזג
-    var r = await sbFetchState();
-    if (!r || !r.state) return;
-    var remote = r.state;
-    SB.rowUpdated = r.updated_at || SB.rowUpdated;
-    try { SB.remoteIds = (Array.isArray(remote.clients) ? remote.clients : []).map(function(c){ return c && c.id; }).filter(Boolean); } catch(e){}
-    // Reuse the restore-aware merge logic from pull — gives us a fully consistent state object.
-    var merged = _buildMergedStateFromRemote(remote);
-    if (merged && typeof merged === 'object') {
-      // Only overwrite the parts we deliberately merge; leave settings untouched so the push still
-      // carries whatever local settings edits were made.
-      if (Array.isArray(merged.clients)) state.clients = merged.clients;
-      if (Array.isArray(merged.trash))   state.trash   = merged.trash;
-      if (merged.purged) state.purged = merged.purged;
-      if (merged.links) state.links = merged.links;
-    }
-  } catch(e){ console.warn('[sync] merge-from-server failed:', e && e.message); }
-}
-
-// Serialize pushes — never run two in parallel; coalesce back-to-back save() calls into the next push.
-async function sbPushState(){
-  SB.pending=false;
-  if(!SB.token||SB.mode!=='on')return;
-  if (SB._pushing) { SB.pending = true; return; }
-  SB._pushing = true;
-  sbBadge('saving');
-  var MAX_ATTEMPTS = 4;
-  try{
-    for (var attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      // STEP 1 — merge the latest server state into our local state and capture its updated_at.
-      await sbMergeFromServer();
-      if(SB.user&&SB.user.email){
-        state._lastEditor=SB.user.email;
-        state._lastEditedAt=new Date().toISOString();
-      }
-      // Guard: never push a state that is missing clients the cloud has, unless they were
-      // explicitly deleted (in trash / purged tombstones).
-      try {
-        if (Array.isArray(SB.remoteIds) && SB.remoteIds.length) {
-          var _have = {};
-          (state.clients||[]).forEach(function(c){ if (c && c.id) _have[c.id] = 1; });
-          (state.trash||[]).forEach(function(c){ if (c && c.id) _have[c.id] = 1; });
-          var _pg = (state.purged && typeof state.purged === 'object') ? state.purged : {};
-          var _miss = SB.remoteIds.filter(function(id){ return !_have[id] && !_pg[id]; });
-          if (_miss.length) {
-            var _mk = _miss.slice().sort().join(',');
-            if (SB._guardDeclined === _mk) { sbBadge('err', 'הדחיפה נעצרה — חסרים לקוחות'); return; }
-            try { _writeLocalSnapshot(); } catch(e){}
-            var _ok = window.confirm('⚠️ זוהה סנכרון שמוריד ' + _miss.length + ' לקוחות שקיימים בענן ולא נמחקו מפורשות.\nהדחיפה נעצרה כדי לא לאבד אותם.\n\nאישור = לדרוס בכל זאת (הלקוחות ייעלמו מהענן)\nביטול = לעצור (מומלץ), ורענן את הדף כדי למשוך אותם חזרה.');
-            if (!_ok) { SB._guardDeclined = _mk; sbBadge('err', 'הדחיפה נעצרה — חסרים לקוחות'); return; }
-          }
-        }
-      } catch(e){}
-      try { _writeLocalSnapshot(); } catch(e){}
-      var nowIso = new Date().toISOString();
-      var body = JSON.stringify({state:state, updated_at: nowIso});
-      // STEP 2 — optimistic concurrency: PATCH only when updated_at still matches what we just pulled.
-      // If someone else wrote between pull and push, the WHERE matches zero rows → retry.
-      var precond = SB.rowUpdated ? ('&updated_at=eq.' + encodeURIComponent(SB.rowUpdated)) : '';
-      var url = SB_URL+'/rest/v1/'+SB_TABLE+'?id=eq.1' + precond + '&select=updated_at';
-      var r = await fetch(url, {
-        method:'PATCH', headers:Object.assign(sbHdrs(true), {Prefer:'return=representation'}),
-        body:body
-      });
-      if (r.status === 401 && !(await _sbIsClockReject(r))) {
-        try { await sbRefresh(); } catch(e){}
-        r = await fetch(url, {
-          method:'PATCH', headers:Object.assign(sbHdrs(true), {Prefer:'return=representation'}),
-          body:body
-        });
-      }
-      if (!r.ok) { var t = await r.text(); throw new Error('שמירה נכשלה ('+r.status+') '+t.slice(0,120)); }
-      var rows = await r.json();
-      if (rows && rows[0]) {
-        // Success — our write landed. Capture the new updated_at and we're done.
-        SB.rowUpdated = rows[0].updated_at;
-        try { SB.remoteIds = (state.clients||[]).map(function(c){ return c && c.id; }).filter(Boolean); } catch(e){}
-        sbBadge('ok'); sbUpdateLast();
-        return;
-      }
-      // Zero rows updated → the row's updated_at moved on under us. Pull, re-merge, retry.
-      console.warn('[sync] push collision, retrying (attempt ' + attempt + '/' + MAX_ATTEMPTS + ')');
-      await new Promise(function(res){ setTimeout(res, 150 * attempt); });
-    }
-    throw new Error('שמירה נכשלה — התנגשות סינכרון חוזרת (' + MAX_ATTEMPTS + ' ניסיונות)');
-  } catch(e) {
-    sbBadge('err', e.message);
-    var _clockRej = /PGRST303|issued at future/i.test(String(e && e.message || ''));
-    setTimeout(function(){ sbQueueSave(); }, _clockRej ? 20000 : 5000);
-  } finally {
-    SB._pushing = false;
-    if (SB.pending) { SB.pending = false; setTimeout(function(){ sbPushState(); }, 50); }
-  }
-}
-// Rolling local snapshots — up to 20, oldest dropped. Lives in localStorage, each with a timestamp.
+// Rolling local snapshots (kept for the settings snapshot UI and manual recovery).
 function _writeLocalSnapshot(){
   try{
     var key = 'mortgage-crm-snapshots';
@@ -23469,250 +23588,667 @@ function _writeLocalSnapshot(){
 function listLocalSnapshots(){
   try { return JSON.parse(localStorage.getItem('mortgage-crm-snapshots') || '[]'); } catch(e){ return []; }
 }
-function sbQueueSave(immediate){
-  if(SB.mode!=='on')return;
-  SB.pending=true;sbBadge('pending');
-  clearTimeout(SB.saveTimer);
-  // Instant-save: push immediately on every change. The mutex in sbPushState (SB._pushing +
-  // SB.pending) coalesces bursts automatically — rapid clicks collapse into one trailing push.
-  SB.saveTimer=setTimeout(sbPushState, 0);
+
+// ============================================================
+// Row-based cloud sync. Every client, task, requirement, lead note, contact and setting is its
+// own row. A device writes only the rows it changed, so it can never overwrite rows it did not
+// touch. Each row carries a server-side updated_at; pulls fetch only rows changed since the last
+// cursor. Realtime announces changes; a short poll and tab-focus pulls are the backup.
+// ============================================================
+const SB_TABLES = { clients: 'mortgage_clients', items: 'mortgage_items', contacts: 'mortgage_contacts', settings: 'mortgage_settings' };
+const SB_PK = { clients: 'id', items: 'id', contacts: 'id', settings: 'key' };
+const SB_PUSH_ORDER = ['clients', 'contacts', 'settings', 'items'];
+const SB_ITEM_FIELDS = { task: 'tasks', requirement: 'requirements', leadNote: 'leadNotes' };
+const SB_CONTACT_FIELDS = { banker: 'bankers', appraiser: 'appraisers', contact: 'contacts' };
+const SB_CLIENT_OMIT = ['tasks', 'requirements', 'leadNotes'];
+// v3: records written under v2 may be newer than the data stored beside them, so they are ignored.
+// With no record the first pull takes the server copy of everything the server has.
+const SB_SYNC_KEY = 'mortgage-crm-sync-v3';
+const SB_CHUNK = 200;
+const SB_PAGE = 1000;
+const SB_POLL_MS = 10000;
+const SB_DEL = 'DEL';
+
+var SB_SYNC = { cur: {}, snap: { clients: {}, items: {}, contacts: {}, settings: {} }, pulled: false };
+try {
+  const _saved = JSON.parse(localStorage.getItem(SB_SYNC_KEY) || 'null');
+  if (_saved && _saved.snap) { SB_SYNC.cur = _saved.cur || {}; SB_SYNC.snap = _saved.snap; }
+} catch (e) {}
+
+function sbCanon(v) {
+  if (v === undefined || v === null) return 'null';
+  if (Array.isArray(v)) return '[' + v.map(sbCanon).join(',') + ']';
+  if (typeof v === 'object') {
+    return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort()
+      .map(k => JSON.stringify(k) + ':' + sbCanon(v[k])).join(',') + '}';
+  }
+  return JSON.stringify(v);
+}
+function sbHash(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + ':' + s.length;
+}
+function sbHashOf(payload) { return sbHash(sbCanon(payload)); }
+
+function sbLocalRows(st) {
+  const out = { clients: {}, items: {}, contacts: {}, settings: {} };
+  const owners = [];
+  const addOwner = (c, location) => {
+    if (!c || !c.id || out.clients[c.id]) return;
+    const data = {};
+    Object.keys(c).forEach(k => { if (!SB_CLIENT_OMIT.includes(k)) data[k] = c[k]; });
+    out.clients[c.id] = { location, data };
+    owners.push(c);
+  };
+  (st.clients || []).forEach(c => addOwner(c, 'clients'));
+  (st.trash || []).forEach(c => addOwner(c, 'trash'));
+  owners.forEach(o => Object.keys(SB_ITEM_FIELDS).forEach(kind => {
+    const arr = Array.isArray(o[SB_ITEM_FIELDS[kind]]) ? o[SB_ITEM_FIELDS[kind]] : [];
+    arr.forEach((it, ord) => {
+      if (!it) return;
+      if (!it.id) it.id = uid();
+      if (!out.items[it.id]) out.items[it.id] = { client_id: o.id, kind, ord, data: it };
+    });
+  }));
+  const s = st.settings || {};
+  Object.keys(SB_CONTACT_FIELDS).forEach(type => {
+    const arr = Array.isArray(s[SB_CONTACT_FIELDS[type]]) ? s[SB_CONTACT_FIELDS[type]] : [];
+    arr.forEach((x, ord) => {
+      if (!x) return;
+      if (!x.id) x.id = uid();
+      if (!out.contacts[x.id]) out.contacts[x.id] = { type, ord, data: x };
+    });
+  });
+  const contactFieldNames = Object.values(SB_CONTACT_FIELDS);
+  // mortgage_settings.data is NOT NULL, so a null setting is stored as the sentinel {_null:true}
+  // (unwrapped again on pull). Skipping it instead would count the setting as deleted on the server.
+  const sv = v => (v === null ? { _null: true } : v);
+  Object.keys(s).forEach(k => { if (!contactFieldNames.includes(k) && s[k] !== undefined) out.settings['settings.' + k] = { data: sv(s[k]) }; });
+  if (st.links !== undefined) out.settings.links = { data: sv(st.links) };
+  return out;
 }
 
-// Explicit "save and push to cloud immediately" — call after critical mutations (create/delete client, etc.)
-function saveNow(){
-  save();
-  if (typeof SB !== 'undefined' && SB.mode === 'on') sbQueueSave(true);
+function sbPayloadOf(t, r) {
+  if (t === 'clients') return { location: r.location, data: r.data };
+  if (t === 'items') return { client_id: r.client_id, kind: r.kind, ord: r.ord, data: r.data };
+  if (t === 'contacts') return { type: r.type, ord: r.ord, data: r.data };
+  return { data: r.data };
 }
-async function sbPullState(){
-  try{
-    // Never overwrite the local state while we have pending writes queued —
-    // that could wipe out a just-created client before it gets pushed to the cloud.
-    if (SB && SB.pending) return;
-    var _m=await sbFetchMeta();
-    if(_m){
-      if(_m.updated_at===SB.rowUpdated)return;
-      if(_m.updated_by===(SB.user&&SB.user.id)&&SB.rowUpdated&&_m.updated_at<=SB.rowUpdated)return;
+
+// Ids whose local state differs from what this device last knew the server had.
+// A local id the server never reported (not in fetchedRows) is a local-only change.
+function sbChangedIds(t, localRows, fetchedRows) {
+  const snap = SB_SYNC.snap[t];
+  const ids = new Set([...Object.keys(snap), ...Object.keys(localRows)]);
+  const out = new Set();
+  ids.forEach(id => {
+    const lh = localRows[id] ? sbHashOf(localRows[id]) : SB_DEL;
+    if (snap[id] !== undefined) { if (lh !== snap[id]) out.add(id); }
+    else if (localRows[id] && !fetchedRows[id]) out.add(id);
+  });
+  return out;
+}
+
+async function sbReq(url, method, body, prefer) {
+  for (let attempt = 0; ; attempt++) {
+    const headers = sbHdrs(true);
+    if (prefer) headers.Prefer = prefer;
+    const r = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (r.status === 401 && attempt === 0 && !(await _sbIsClockReject(r))) { try { await sbRefresh(); } catch (e) {} continue; }
+    if (!r.ok) {
+      let t = '';
+      try { t = await r.text(); } catch (e) {}
+      throw new Error('סנכרון נכשל (' + r.status + ') ' + t.slice(0, 120));
     }
-    var r=await sbFetchState();
-    if(!r.state||Object.keys(r.state).length===0)return;
-    if(r.updated_at===SB.rowUpdated)return;
-    if(r.updated_by===(SB.user&&SB.user.id)&&SB.rowUpdated&&r.updated_at<=SB.rowUpdated)return;
-    SB.rowUpdated=r.updated_at;
-    sbApplyRemoteState(r.state);
-    if(currentTab==='dashboard')renderDashboard();
-    if(currentTab==='clients')renderClientsList();
-    if(currentTab==='tasks')renderTasksTab();
-    if(currentTab==='settings')renderSettings();
-    if(currentTab==='detail')renderClientDetail();
-    if(currentTab==='leads' && typeof renderLeadsTab==='function')renderLeadsTab();
-    renderKanban();
-    // Refresh floating alerts popup so deleted/updated reminders vanish
-    if(typeof refreshTaskAlertsFloat==='function')refreshTaskAlertsFloat();
-    sbBadge('ok');sbUpdateLast();
-  }catch(e){sbBadge('err',e.message)}
-}
-
-// Periodic fallback pull — every 30 seconds. Catches updates that the WebSocket may have missed
-// (mobile browser tab woke up, network dropped and reconnected, etc.)
-setInterval(function(){
-  if(SB.mode==='on' && SB.token && !document.hidden) sbPullState();
-}, 30000);
-
-// Deep merge two versions of the same client — scalars from the newer, arrays unioned by id
-// so no history is lost when both devices made changes. Prevents commLog / tasks / approvals /
-// stageHistory from being overwritten when one device's _updatedAt beats the other's.
-const _CLIENT_UNION_ARRAYS = ['tasks','requirements','approvals','commLog','stageHistory','leadNotes','obligations'];
-// Contact / identity scalars we NEVER want to blank out silently via merge — if one side has a
-// value and the other is empty, keep the value. Prevents a stale device from erasing an email,
-// phone, or ID number that was just typed on a different device.
-const _CLIENT_PROTECT_IF_EMPTY = ['email','phone','idNumber','name','targetDate','propertyAddress',
-  'propertyBuilding','propertyApartment','propertyCity','propertyGush','propertyHelka','propertyTatHelka',
-  'contractSignDate','contractPaymentDate','bankerId','existingMortgageBank','sourceCategory','sourceNotes','notes'];
-function _isEmptyVal(v) {
-  if (v === null || v === undefined) return true;
-  if (typeof v === 'string') return v.trim() === '';
-  return false;
-}
-function _mergeBorrowerLike(newer, older) {
-  // Newer always wins — respect the user's intentional field clears (email deletion, etc).
-  // Only fall back to older if newer is entirely missing.
-  if (!newer) return older;
-  return Object.assign({}, newer);
-}
-function _mergeTwoClientVersions(a, b) {
-  // _buildMergedStateFromRemote calls this as (local, cloud).
-  // Rule: LOCAL always wins unless cloud is CLEARLY newer (>30 seconds ahead) — i.e. another
-  // device actually edited this client after our last local save. This eliminates the "I just
-  // typed/deleted something and refresh wiped it" class of bugs, while still letting a legitimately
-  // fresher edit from another device come through. For a single-user single-device setup this is
-  // effectively "local always wins", which is what the user actually wants.
-  if (!a) return b; if (!b) return a;
-  const _ts = c => new Date((c && (c._updatedAt || c.leadAt)) || 0).getTime();
-  const tLocal = _ts(a); // local (passed first by _buildMergedStateFromRemote)
-  const tCloud = _ts(b); // cloud
-  // Cloud wins only if it's more than 30 seconds newer than local.
-  if (tCloud > tLocal + 30000) return b;
-  return a;
-}
-
-// Build a merged state: start from remote, then layer in any LOCAL clients/trash that are
-// either (a) missing in remote, or (b) have a newer _updatedAt than the remote copy.
-// Falls back silently to the raw remote on any error so sync never breaks the UI.
-function _buildMergedStateFromRemote(remote) {
-  try {
-    if (!remote || typeof remote !== 'object') return remote;
-    const _ts = c => new Date((c && (c._updatedAt || c.leadAt)) || 0).getTime();
-    const _tsRestore = c => new Date((c && c._restoredAt) || 0).getTime();
-    const _tsDelete = c => new Date((c && c._deletedAt) || 0).getTime();
-    // Base = remote, we'll overlay clients/trash
-    const merged = Object.assign({}, remote);
-    const localClients = Array.isArray(state && state.clients) ? state.clients : [];
-    const remoteClients = Array.isArray(remote.clients) ? remote.clients : [];
-    const localTrash = Array.isArray(state && state.trash) ? state.trash : [];
-    const remoteTrash = Array.isArray(remote.trash) ? remote.trash : [];
-    // Permanent-delete tombstones from both sides — a purged id never comes back, alive or trashed.
-    const _pobj = o => (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
-    const purged = Object.assign({}, _pobj(remote.purged));
-    const _lp = _pobj(state && state.purged);
-    Object.keys(_lp).forEach(id => { if (!purged[id] || _lp[id] > purged[id]) purged[id] = _lp[id]; });
-    merged.purged = purged;
-    merged.links = linksMerge(state && state.links, remote.links);
-    // Find the newest restore time per id across both alive copies — if newer than the delete time
-    // of the trash entry, the restoration wins and the client stays alive on both devices.
-    const latestRestoreAtById = {};
-    [...localClients, ...remoteClients].forEach(c => {
-      if (!c || !c.id) return;
-      const r = _tsRestore(c);
-      if (r > (latestRestoreAtById[c.id] || 0)) latestRestoreAtById[c.id] = r;
-    });
-    // Determine which trashed ids are effectively still trashed (not restored since being deleted).
-    // Also keep the "winning" trash entry (freshest _deletedAt) so re-trashing wins over an older restore.
-    const trashWinningById = {};
-    [...remoteTrash, ...localTrash].forEach(t => {
-      if (!t || !t.id || purged[t.id]) return;
-      const dt = _tsDelete(t);
-      const curr = trashWinningById[t.id];
-      if (!curr || dt > _tsDelete(curr)) trashWinningById[t.id] = t;
-    });
-    const effectivelyTrashedIds = new Set();
-    Object.keys(trashWinningById).forEach(id => {
-      const t = trashWinningById[id];
-      const rst = latestRestoreAtById[id] || 0;
-      if (rst <= _tsDelete(t)) effectivelyTrashedIds.add(id);
-    });
-    // Build map of clients by id — same-id clients get deep-merged so no history (emails, tasks,
-    // approvals, stage history, etc.) is dropped from either side.
-    const map = {};
-    remoteClients.forEach(rc => { if (rc && rc.id && !purged[rc.id] && !effectivelyTrashedIds.has(rc.id)) map[rc.id] = rc; });
-    localClients.forEach(lc => {
-      if (!lc || !lc.id || purged[lc.id]) return;
-      if (effectivelyTrashedIds.has(lc.id)) return;
-      const existing = map[lc.id];
-      if (!existing) { map[lc.id] = lc; return; }
-      map[lc.id] = _mergeTwoClientVersions(lc, existing);
-    });
-    merged.clients = Object.values(map);
-    // Trash — only include effectively trashed ids (restorations purge them)
-    merged.trash = [];
-    const trashSeen = new Set();
-    effectivelyTrashedIds.forEach(id => {
-      const t = trashWinningById[id];
-      if (t && !trashSeen.has(id)) { trashSeen.add(id); merged.trash.push(t); }
-    });
-    return merged;
-  } catch (e) {
-    console.warn('[sync] merge build failed, using remote as-is:', e && e.message);
-    return remote;
+    if (r.status === 204) return [];
+    const txt = await r.text();
+    return txt ? JSON.parse(txt) : [];
   }
 }
 
-function sbApplyRemoteState(obj){
-  if(!obj||typeof obj!=='object')return;
-  // CRITICAL: if the user is in the middle of editing a modal (typing an email, filling a form),
-  // we MUST NOT replace state out from under them — otherwise the form reads the fresh remote
-  // version on save and the user's typed data vanishes. Queue the remote state and apply it as
-  // soon as the modal closes.
-  if (typeof _isModalOpen === 'function' && _isModalOpen()) {
-    _pendingRemoteState = obj;
+// Keyset paging on (updated_at, pk). Many rows can share one updated_at (the migration stamped them
+// all with the same time), so paging by updated_at alone would re-read the same page forever and
+// silently stop after the first page.
+async function sbFetchChanged(t, cursor) {
+  const rows = [];
+  const pk = SB_PK[t];
+  let lastTs = cursor || null, lastId = null;
+  for (;;) {
+    let url = SB_URL + '/rest/v1/' + SB_TABLES[t] + '?select=*&order=updated_at.asc,' + pk + '.asc&limit=' + SB_PAGE;
+    if (lastId !== null) {
+      url += '&or=' + encodeURIComponent('(updated_at.gt.' + lastTs + ',and(updated_at.eq.' + lastTs + ',' + pk + '.gt.' + lastId + '))');
+    } else if (lastTs) {
+      url += '&updated_at=gte.' + encodeURIComponent(lastTs);
+    }
+    const batch = await sbReq(url, 'GET');
+    rows.push(...batch);
+    if (batch.length < SB_PAGE) return rows;
+    const tail = batch[batch.length - 1];
+    lastTs = tail.updated_at;
+    lastId = tail[pk];
+  }
+}
+
+function sbMaxTs(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return new Date(b).getTime() > new Date(a).getTime() ? b : a;
+}
+function sbBackOff(iso) { return new Date(new Date(iso).getTime() - 2000).toISOString(); }
+
+function sbResolve(t, id, changedSet, localRows, fetchedMap, serverSet) {
+  if (!changedSet.has(id) && serverSet.has(id)) {
+    const r = fetchedMap[id];
+    return r.deleted_at ? null : sbPayloadOf(t, r);
+  }
+  return localRows[id] || null;
+}
+
+async function sbPullAndRebuild() {
+  const hadSnap = Object.keys(SB_SYNC.snap.clients).length > 0;
+  // Local loss check: if this device holds far fewer live items than the synced snapshot knows about
+  // (and no local change is waiting to be pushed), the items are restored from the server in full.
+  const snapLiveItems = Object.keys(SB_SYNC.snap.items).filter(k => SB_SYNC.snap.items[k] !== SB_DEL).length;
+  const heldItems = Object.keys(sbLocalRows(state).items).length;
+  const restoreMode = hadSnap && !_sbSavePending && snapLiveItems - heldItems >= 5;
+
+  const fetchedRows = {}, fetched = {};
+  // Clients are fetched first: if any client changed on the server, its items must be read in full
+  // (not only the rows changed since the cursor), or the client would be rebuilt with no tasks.
+  for (const t of ['clients', 'contacts', 'settings', 'items']) {
+    let from = SB_SYNC.cur[t] ? sbBackOff(SB_SYNC.cur[t]) : null;
+    if (t === 'items' && (restoreMode || fetchedRows.clients.some(r => !r.deleted_at &&
+        SB_SYNC.snap.clients[r[SB_PK.clients]] !== sbHashOf(sbPayloadOf('clients', r))))) from = null;
+    fetchedRows[t] = await sbFetchChanged(t, from);
+    fetched[t] = {};
+    fetchedRows[t].forEach(r => { fetched[t][r[SB_PK[t]]] = r; });
+  }
+
+  const serverSet = {}, serverHash = {};
+  Object.keys(SB_TABLES).forEach(t => {
+    serverSet[t] = new Set();
+    serverHash[t] = {};
+    Object.keys(fetched[t]).forEach(id => {
+      const r = fetched[t][id];
+      const h = r.deleted_at ? SB_DEL : sbHashOf(sbPayloadOf(t, r));
+      serverHash[t][id] = h;
+      if (SB_SYNC.snap[t][id] !== h) serverSet[t].add(id);
+    });
+  });
+  const anyChanged = restoreMode || Object.keys(SB_TABLES).some(t => serverSet[t].size > 0);
+
+  Object.keys(SB_TABLES).forEach(t => {
+    fetchedRows[t].forEach(r => { SB_SYNC.cur[t] = sbMaxTs(SB_SYNC.cur[t], r.updated_at); });
+  });
+
+  if (!anyChanged) {
+    SB_SYNC.pulled = true;
+    sbPersist();
     return;
   }
-  // Merge local-only / newer-local changes into the remote state before adopting it.
-  // Fallback to raw remote if the merge throws.
-  state = _buildMergedStateFromRemote(obj);
-  if(!state.settings)state.settings=JSON.parse(JSON.stringify(DEFAULT_DATA.settings));
-  if(!Array.isArray(state.clients))state.clients=[];
-  if(!Array.isArray(state.settings.bankers))state.settings.bankers=[];
-  if(!Array.isArray(state.settings.dealTypes))state.settings.dealTypes=DEFAULT_DATA.settings.dealTypes.slice();
-  if(!Array.isArray(state.settings.sourceCategories)||state.settings.sourceCategories.length===0){
-    state.settings.sourceCategories=(DEFAULT_DATA.settings.sourceCategories||['פרסום','שת"פ','לקוח חוזר','הפניה מלקוח בעבר']).slice();
+
+  const local = sbLocalRows(state);
+  const changed = {};
+  Object.keys(SB_TABLES).forEach(t => { changed[t] = sbChangedIds(t, local[t], fetched[t]); });
+
+  // Clients whose record is rebuilt from the server in this pull. Their items are rebuilt from the
+  // server too: an item this device does not hold, but the server has live, is taken from the server.
+  const rebuilt = new Set();
+  serverSet.clients.forEach(id => { if (fetched.clients[id] && !fetched.clients[id].deleted_at) rebuilt.add(id); });
+  Object.keys(fetched.clients).forEach(id => { if (!local.clients[id] && !fetched.clients[id].deleted_at) rebuilt.add(id); });
+
+  const resolved = {};
+  Object.keys(SB_TABLES).forEach(t => {
+    resolved[t] = {};
+    new Set([...Object.keys(local[t]), ...Object.keys(fetched[t])]).forEach(id => {
+      const fi = t === 'items' ? fetched.items[id] : null;
+      const p = (fi && !local.items[id] && !fi.deleted_at && (restoreMode || rebuilt.has(fi.client_id)))
+        ? sbPayloadOf('items', fi)
+        : sbResolve(t, id, changed[t], local[t], fetched[t], serverSet[t]);
+      if (p) resolved[t][id] = p;
+    });
+  });
+
+  // First load on a device (no sync record) against a server that already holds data: the server copy
+  // wins. Clients, items and contacts that only this device holds are NOT pushed (they may be old
+  // deletions coming back); they are kept aside for the user to review and restore by hand.
+  const setAside = { clients: [], items: [], contacts: [] };
+  const setAsideIds = new Set();
+  const serverHasData = Object.keys(fetched.clients).some(id => !fetched.clients[id].deleted_at);
+  if (!hadSnap && serverHasData) {
+    Object.keys(setAside).forEach(t => {
+      Object.keys(local[t]).forEach(id => {
+        if (fetched[t][id]) return;
+        setAside[t].push(JSON.parse(JSON.stringify(Object.assign({ id }, local[t][id]))));
+        setAsideIds.add(t + ':' + id);
+        delete resolved[t][id];
+      });
+    });
   }
-  // Migrate legacy English source codes → Hebrew labels
-  var _srcMap={advertising:'פרסום',partnership:'שת"פ',returning:'לקוח חוזר',referral:'הפניה מלקוח בעבר'};
-  (state.clients||[]).forEach(function(c){if(c&&_srcMap[c.sourceCategory])c.sourceCategory=_srcMap[c.sourceCategory]});
-  if(!state.settings.stageTasks)state.settings.stageTasks=JSON.parse(JSON.stringify(DEFAULT_DATA.settings.stageTasks));
-  if(!state.settings.stageRequirements)state.settings.stageRequirements=JSON.parse(JSON.stringify(DEFAULT_DATA.settings.stageRequirements));
-  if(!Array.isArray(state.settings.whatsappTemplates)||state.settings.whatsappTemplates.length===0){
-    state.settings.whatsappTemplates=JSON.parse(JSON.stringify(DEFAULT_DATA.settings.whatsappTemplates));
+
+  // Safety net: if the merge would make many known clients vanish from the screen, stop before
+  // applying anything. Server-side deletions and clients kept aside are excluded; those are expected.
+  const knownClients = Object.keys(SB_SYNC.snap.clients).filter(id => SB_SYNC.snap.clients[id] !== SB_DEL);
+  const lostClients = [...new Set([...Object.keys(local.clients), ...knownClients])].filter(id => !resolved.clients[id] &&
+    !(fetched.clients[id] && fetched.clients[id].deleted_at) && !setAsideIds.has('clients:' + id));
+  if (lostClients.length >= 5) {
+    throw new Error('עצירת סנכרון: ' + lostClients.length + ' לקוחות היו נעלמים מהמסך. לא נשלח ולא נשמר כלום.');
   }
-  // Sig-reminder migration: unconditional overwrite
-  {
-    var _sig=state.settings.whatsappTemplates.find(function(t){return t.id==='sig-reminder'});
-    if(_sig)_sig.body='שלום {name},\nתזכורת לפגישת החתימה שקבענו ביום {meetingDate} בשעה {meetingTime}.\nאצל הבנקאי {bankerName}\n\n*מיקום:* בנק {bank} · סניף {branch}\n*כתובת:* {branchAddress}\n\n*תזכורת: להביא איתכם:*\n• תעודת זהות + ספח - מקוריים\n\nנא לאשר הגעה.\nתודה,\nיצחק';
+  // Stored before the state changes, so nothing kept aside can be lost if the page closes mid-way.
+  if (setAsideIds.size) sbSetAsideAdd(setAside);
+
+  if (!SB_SYNC.pulled && !hadSnap) { try { _writeLocalSnapshot(); } catch (e) {} }
+
+  const localClientObj = {};
+  (state.clients || []).forEach(c => { if (c && c.id) localClientObj[c.id] = c; });
+  (state.trash || []).forEach(c => { if (c && c.id && !localClientObj[c.id]) localClientObj[c.id] = c; });
+  const ownerObj = {};
+  const clientList = [];
+  Object.keys(resolved.clients).forEach(id => {
+    const p = resolved.clients[id];
+    const obj = (p === local.clients[id] && localClientObj[id])
+      ? localClientObj[id]
+      : Object.assign({}, p.data, { tasks: [], requirements: [], leadNotes: [] });
+    ownerObj[id] = obj;
+    clientList.push({ id, location: p.location, obj });
+  });
+
+  const groups = {};
+  Object.keys(resolved.items).forEach(id => {
+    const it = resolved.items[id];
+    if (!ownerObj[it.client_id]) return;
+    const g = groups[it.client_id] = groups[it.client_id] || {};
+    (g[it.kind] = g[it.kind] || []).push(it);
+  });
+  Object.keys(ownerObj).forEach(oid => {
+    const g = groups[oid] || {};
+    Object.keys(SB_ITEM_FIELDS).forEach(kind => {
+      const list = (g[kind] || []).slice().sort((a, b) => (a.ord || 0) - (b.ord || 0));
+      ownerObj[oid][SB_ITEM_FIELDS[kind]] = list.map(x => x.data);
+    });
+  });
+
+  const contactGroups = {};
+  Object.keys(SB_CONTACT_FIELDS).forEach(type => { contactGroups[type] = []; });
+  Object.keys(resolved.contacts).forEach(id => {
+    const c = resolved.contacts[id];
+    if (contactGroups[c.type]) contactGroups[c.type].push(c);
+  });
+
+  const settingsOut = {};
+  Object.keys(resolved.settings).forEach(key => {
+    const raw = resolved.settings[key].data;
+    const val = (raw && typeof raw === 'object' && raw._null === true && Object.keys(raw).length === 1) ? null : raw;
+    if (key === 'links') state.links = val;
+    else if (key.indexOf('settings.') === 0) settingsOut[key.slice('settings.'.length)] = val;
+  });
+  Object.keys(SB_CONTACT_FIELDS).forEach(type => {
+    settingsOut[SB_CONTACT_FIELDS[type]] = contactGroups[type]
+      .slice().sort((a, b) => (a.ord || 0) - (b.ord || 0)).map(x => x.data);
+  });
+
+  const order = new Map();
+  [...(state.clients || []), ...(state.trash || [])].forEach((c, i) => { if (c && c.id && !order.has(c.id)) order.set(c.id, i); });
+  const rank = id => (order.has(id) ? order.get(id) : 1e9);
+  state.clients = clientList.filter(c => c.location === 'clients').sort((a, b) => rank(a.id) - rank(b.id)).map(c => c.obj);
+  state.trash = clientList.filter(c => c.location === 'trash').sort((a, b) => rank(a.id) - rank(b.id)).map(c => c.obj);
+  state.settings = settingsOut;
+
+  Object.keys(SB_TABLES).forEach(t => {
+    serverSet[t].forEach(id => {
+      if (changed[t].has(id)) return;
+      SB_SYNC.snap[t][id] = serverHash[t][id];
+    });
+  });
+  SB_SYNC.pulled = true;
+  sbAfterRebuild();
+  sbPersist();
+  sbRenderAfterSync();
+  sbSetAsideBanner();
+  // A change made on another device (e.g. a document marked as received) reaches the portal now,
+  // not on the next 30-second round. Only clients whose portal page changed are sent.
+  try { if (typeof portalSchedule === 'function') portalSchedule(); } catch (e) {}
+}
+
+// ---- Rows kept aside on a device's first load (see sbPullAndRebuild) ----
+const SB_ASIDE_KEY = 'mortgage-crm-set-aside';
+function sbSetAsideGet() {
+  try { return JSON.parse(localStorage.getItem(SB_ASIDE_KEY) || 'null') || { at: null, clients: [], items: [], contacts: [] }; }
+  catch (e) { return { at: null, clients: [], items: [], contacts: [] }; }
+}
+function sbSetAsidePut(a) { localStorage.setItem(SB_ASIDE_KEY, JSON.stringify(a)); }
+function sbSetAsideCount(a) { return a.clients.length + a.items.length + a.contacts.length; }
+function sbSetAsideAdd(add) {
+  const a = sbSetAsideGet();
+  ['clients', 'items', 'contacts'].forEach(t => {
+    const have = new Set(a[t].map(r => r.id));
+    add[t].forEach(r => { if (!have.has(r.id)) a[t].push(r); });
+  });
+  a.at = new Date().toISOString();
+  sbSetAsidePut(a);
+  sbLog({ op: 'set-aside', clients: add.clients.length, items: add.items.length, contacts: add.contacts.length });
+}
+
+function sbSetAsideBanner() {
+  try {
+    const n = sbSetAsideCount(sbSetAsideGet());
+    let el = document.getElementById('sbAsideBanner');
+    if (!n || window._sbAsideHidden) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'sbAsideBanner';
+      el.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:9000;background:#fef3c7;color:#78350f;border:1px solid #f59e0b;border-radius:10px;padding:10px 14px;font-size:13px;font-weight:600;box-shadow:0 4px 14px rgba(0,0,0,.15);direction:rtl;max-width:340px';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = '⚠️ ' + n + ' פריטים מהמכשיר הזה לא קיימים בענן ולא נשלחו אליו. ' +
+      '<button style="margin-inline-start:8px;padding:3px 10px;border:1px solid #78350f;border-radius:6px;background:#fff;cursor:pointer;font-weight:700" onclick="sbSetAsideOpen()">לבדיקה</button>';
+  } catch (e) {}
+}
+
+function sbSetAsideOpen() {
+  const a = sbSetAsideGet();
+  const clientName = id => {
+    const c = (state.clients || []).concat(state.trash || []).find(x => x && x.id === id);
+    if (c) return c.name || id;
+    const sc = a.clients.find(x => x.id === id);
+    return sc ? ((sc.data && sc.data.name) || id) + ' (לא בענן)' : 'לקוח לא ידוע';
+  };
+  const kindName = { task: 'משימה', requirement: 'דרישה', leadNote: 'הערה' };
+  const rows = [];
+  a.clients.forEach(r => rows.push({ key: 'clients:' + r.id, label: 'לקוח: ' + ((r.data && r.data.name) || r.id) + (r.location === 'trash' ? ' (בסל)' : '') }));
+  a.items.forEach(r => rows.push({ key: 'items:' + r.id, label: (kindName[r.kind] || r.kind) + ': ' + ((r.data && (r.data.title || r.data.name || r.data.text)) || '—') + ' · ' + clientName(r.client_id) }));
+  a.contacts.forEach(r => rows.push({ key: 'contacts:' + r.id, label: 'איש קשר: ' + ((r.data && r.data.name) || r.id) }));
+  let m = document.getElementById('sbAsideModal');
+  if (m) m.remove();
+  m = document.createElement('div');
+  m.id = 'sbAsideModal';
+  m.style.cssText = 'position:fixed;inset:0;z-index:9500;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;direction:rtl';
+  m.innerHTML = '<div style="background:#fff;border-radius:12px;padding:18px;width:min(640px,94vw);max-height:84vh;display:flex;flex-direction:column;gap:10px">' +
+    '<div style="font-size:16px;font-weight:800">פריטים שנשמרו בצד</div>' +
+    '<div style="font-size:13px;color:#555">בטעינה הראשונה של המכשיר הזה נמצאו פריטים שלא קיימים בענן. ייתכן שנמחקו בעבר. הם לא נשלחו. סמן את מה שצריך להחזיר.</div>' +
+    '<label style="font-size:13px"><input type="checkbox" onchange="document.querySelectorAll(\'.sbAsideCb\').forEach(x=>x.checked=this.checked)"> סמן הכל</label>' +
+    '<div style="overflow:auto;border:1px solid #e5e7eb;border-radius:8px;padding:6px;flex:1">' +
+    rows.map(r => '<label style="display:block;padding:4px 2px;font-size:13px;border-bottom:1px solid #f3f4f6"><input type="checkbox" class="sbAsideCb" value="' + escapeHtml(r.key) + '"> ' + escapeHtml(r.label) + '</label>').join('') +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+    '<button style="padding:7px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;font-weight:700;cursor:pointer" onclick="sbSetAsideRestoreSelected()">החזר את המסומנים</button>' +
+    '<button style="padding:7px 14px;border-radius:8px;border:1px solid #d1d5db;background:#fff;cursor:pointer" onclick="sbSetAsideDismiss()">טופל, אל תציג שוב</button>' +
+    '<button style="padding:7px 14px;border-radius:8px;border:1px solid #d1d5db;background:#fff;cursor:pointer" onclick="document.getElementById(\'sbAsideModal\').remove()">סגור</button>' +
+    '</div></div>';
+  document.body.appendChild(m);
+}
+
+function sbSetAsideRestoreSelected() {
+  const keys = new Set([...document.querySelectorAll('.sbAsideCb')].filter(x => x.checked).map(x => x.value));
+  if (!keys.size) { alert('לא סומן אף פריט.'); return; }
+  const a = sbSetAsideGet();
+  const pick = t => a[t].filter(r => keys.has(t + ':' + r.id));
+  const all = (state.clients || []).concat(state.trash || []);
+  pick('clients').forEach(r => {
+    if (all.some(c => c && c.id === r.id)) return;
+    const obj = Object.assign({}, r.data, { id: r.id, tasks: [], requirements: [], leadNotes: [] });
+    (r.location === 'trash' ? state.trash : state.clients).push(obj);
+    all.push(obj);
+  });
+  let skipped = 0;
+  pick('items').forEach(r => {
+    const owner = all.find(c => c && c.id === r.client_id);
+    if (!owner) { skipped++; return; }
+    const f = SB_ITEM_FIELDS[r.kind];
+    if (!Array.isArray(owner[f])) owner[f] = [];
+    if (!owner[f].some(x => x && x.id === r.id)) owner[f].push(r.data);
+  });
+  if (!state.settings) state.settings = {};
+  pick('contacts').forEach(r => {
+    const f = SB_CONTACT_FIELDS[r.type];
+    if (!Array.isArray(state.settings[f])) state.settings[f] = [];
+    if (!state.settings[f].some(x => x && x.id === r.id)) state.settings[f].push(r.data);
+  });
+  ['clients', 'items', 'contacts'].forEach(t => {
+    a[t] = a[t].filter(r => !keys.has(t + ':' + r.id) || (t === 'items' && !all.some(c => c && c.id === r.client_id)));
+  });
+  sbSetAsidePut(a);
+  saveNow();
+  sbRenderAfterSync();
+  document.getElementById('sbAsideModal').remove();
+  sbSetAsideBanner();
+  if (skipped) alert(skipped + ' פריטים לא הוחזרו כי הלקוח שלהם לא קיים. החזר קודם את הלקוח.');
+}
+
+// Moves the list to an archive key (nothing is erased), and stops showing it.
+function sbSetAsideDismiss() {
+  if (!confirm('להפסיק להציג את הרשימה? הפריטים יישמרו בארכיון בדפדפן ולא יימחקו.')) return;
+  const a = sbSetAsideGet();
+  try {
+    const arc = JSON.parse(localStorage.getItem(SB_ASIDE_KEY + '-archive') || '[]');
+    arc.push(Object.assign({ archivedAt: new Date().toISOString() }, a));
+    localStorage.setItem(SB_ASIDE_KEY + '-archive', JSON.stringify(arc));
+    localStorage.removeItem(SB_ASIDE_KEY);
+  } catch (e) { alert('השמירה לארכיון נכשלה. הרשימה נשארת.'); return; }
+  const m = document.getElementById('sbAsideModal'); if (m) m.remove();
+  sbSetAsideBanner();
+}
+
+function sbAfterRebuild() {
+  if (!state.settings) state.settings = JSON.parse(JSON.stringify(DEFAULT_DATA.settings));
+  if (!Array.isArray(state.settings.dealTypes)) state.settings.dealTypes = DEFAULT_DATA.settings.dealTypes.slice();
+  if (!Array.isArray(state.settings.sourceCategories) || state.settings.sourceCategories.length === 0) {
+    state.settings.sourceCategories = (DEFAULT_DATA.settings.sourceCategories || []).slice();
   }
-  // One-shot migration: add נסח טאבו to הרחבה under tabu-ownership (also when state loaded from cloud)
+  const _srcMap = { advertising: 'פרסום', partnership: 'שת"פ', returning: 'לקוח חוזר', referral: 'הפניה מלקוח בעבר' };
+  state.clients.forEach(c => { if (c && _srcMap[c.sourceCategory]) c.sourceCategory = _srcMap[c.sourceCategory]; });
+  if (!state.settings.stageTasks) state.settings.stageTasks = JSON.parse(JSON.stringify(DEFAULT_DATA.settings.stageTasks));
+  if (!state.settings.stageRequirements) state.settings.stageRequirements = JSON.parse(JSON.stringify(DEFAULT_DATA.settings.stageRequirements));
+  if (!Array.isArray(state.settings.whatsappTemplates) || state.settings.whatsappTemplates.length === 0) {
+    state.settings.whatsappTemplates = JSON.parse(JSON.stringify(DEFAULT_DATA.settings.whatsappTemplates));
+  }
   if (state.settings.appraisalTasksByReg && !state.settings._apprMigNesachHarchava) {
-    var _tbu = state.settings.appraisalTasksByReg['tabu-ownership'];
+    const _tbu = state.settings.appraisalTasksByReg['tabu-ownership'];
     if (_tbu && Array.isArray(_tbu['הרחבה']) && !_tbu['הרחבה'].includes('נסח טאבו')) {
       _tbu['הרחבה'] = ['נסח טאבו'].concat(_tbu['הרחבה']);
     }
     state.settings._apprMigNesachHarchava = true;
   }
-  // Cleanup after remote pull: dedupe trash + remove any client that also exists in trash
-  // (otherwise a delete on one device gets "resurrected" when another device syncs)
-  if (Array.isArray(state.trash)) {
-    var _seen = new Set();
-    state.trash = state.trash.filter(function(c){ if (_seen.has(c.id)) return false; _seen.add(c.id); return true; });
-    if (Array.isArray(state.clients)) {
-      var _trashIds = new Set(state.trash.map(function(c){return c.id}));
-      state.clients = state.clients.filter(function(c){ return !_trashIds.has(c.id); });
-    }
-  }
   state.clients.forEach(migrateClient);
-  // Re-seed the per-client snapshot after a sync pull — otherwise the next save would stamp
-  // clients the sync just overwrote as "locally changed" and push them back to cloud.
   try { _seedClientSnapshot(); } catch (e) {}
 }
 
-function sbConnectRT(){
-  if(SB_GUEST_MODE)return;
-  if(!SB.token||SB.mode!=='on')return;
-  if(SB.ws){try{SB.ws.close()}catch(e){}}
-  var url=SB_URL.replace('https://','wss://')+'/realtime/v1/websocket?apikey='+encodeURIComponent(SB_KEY)+'&vsn=1.0.0';
-  var ws;
-  try{ws=new WebSocket(url)}catch(e){sbBadge('err','WebSocket נכשל');return}
-  SB.ws=ws;
-  ws.onopen=function(){
-    SB.wsRetry=0;
-    ws.send(JSON.stringify({topic:'realtime:public:'+SB_TABLE,event:'phx_join',
-      payload:{config:{postgres_changes:[{event:'UPDATE',schema:'public',table:SB_TABLE}]},access_token:SB.token},ref:'1'}));
-    SB.hb=setInterval(function(){try{ws.send(JSON.stringify({topic:'phoenix',event:'heartbeat',payload:{},ref:'hb'}))}catch(e){}},25000);
-  };
-  ws.onmessage=function(e){
-    try{var m=JSON.parse(e.data);
-      if(m.event==='postgres_changes'&&m.payload&&m.payload.data){
-        var d=m.payload.data;
-        if(d.record&&d.record.updated_at!==SB.rowUpdated)sbPullState();
-      }
-    }catch(err){}
-  };
-  ws.onclose=function(){
-    clearInterval(SB.hb);
-    if(SB.mode!=='on')return;
-    SB.wsRetry++;var wait=Math.min(30000,1000*Math.pow(2,SB.wsRetry));
-    setTimeout(sbConnectRT,wait);
-  };
-  ws.onerror=function(){};
+function sbRenderAfterSync() {
+  try {
+    if (currentTab === 'dashboard') renderDashboard();
+    if (currentTab === 'clients') renderClientsList();
+    if (currentTab === 'tasks') renderTasksTab();
+    if (currentTab === 'settings') renderSettings();
+    if (currentTab === 'detail') renderClientDetail();
+    if (currentTab === 'leads' && typeof renderLeadsTab === 'function') renderLeadsTab();
+    renderKanban();
+    if (typeof refreshTaskAlertsFloat === 'function') refreshTaskAlertsFloat();
+  } catch (e) {}
 }
+
+function sbRowFor(t, id, p) {
+  if (t === 'clients') return { id, location: p.location, data: p.data, deleted_at: null };
+  if (t === 'items') return { id, client_id: p.client_id, kind: p.kind, ord: p.ord, data: p.data, deleted_at: null };
+  if (t === 'contacts') return { id, type: p.type, ord: p.ord, data: p.data, deleted_at: null };
+  return { key: id, data: p.data, deleted_at: null };
+}
+
+async function sbUpsert(t, rows) {
+  for (let i = 0; i < rows.length; i += SB_CHUNK) {
+    await sbReq(SB_URL + '/rest/v1/' + SB_TABLES[t] + '?on_conflict=' + SB_PK[t], 'POST',
+      rows.slice(i, i + SB_CHUNK), 'resolution=merge-duplicates,return=minimal');
+  }
+}
+
+async function sbSoftDelete(t, ids) {
+  for (let i = 0; i < ids.length; i += SB_CHUNK) {
+    const list = ids.slice(i, i + SB_CHUNK).map(id => '"' + id.replace(/"/g, '\\"') + '"').join(',');
+    await sbReq(SB_URL + '/rest/v1/' + SB_TABLES[t] + '?' + SB_PK[t] + '=in.(' + encodeURIComponent(list) + ')',
+      'PATCH', { deleted_at: new Date().toISOString() }, 'return=minimal');
+  }
+}
+
+async function sbPushLocal() {
+  const local = sbLocalRows(state);
+  const plans = [];
+  for (const t of SB_PUSH_ORDER) {
+    const ids = [...sbChangedIds(t, local[t], {})];
+    if (!ids.length) continue;
+    const upserts = [], deletes = [];
+    ids.forEach(id => { if (local[t][id]) upserts.push(sbRowFor(t, id, local[t][id])); else deletes.push(id); });
+    plans.push({ t, ids, upserts, deletes });
+  }
+  // Safety net: never soft-delete many rows in one cycle. A mass deletion means the local state is
+  // incomplete, not that the user deleted that much. Refuse the whole push before writing anything.
+  plans.forEach(p => {
+    const known = Object.keys(SB_SYNC.snap[p.t]).filter(id => SB_SYNC.snap[p.t][id] !== SB_DEL).length;
+    if (p.deletes.length >= 5 && p.deletes.length * 5 > known) {
+      throw new Error('עצירת סנכרון: ' + p.deletes.length + ' רשומות (' + p.t + ') היו מסומנות למחיקה בבת אחת. לא נשלח כלום לענן.');
+    }
+  });
+  if (plans.some(p => p.deletes.length)) {
+    sbLog({ op: 'push-with-deletes', clients: (state.clients || []).length, trash: (state.trash || []).length,
+      plan: plans.map(p => [p.t, p.upserts.length, p.deletes.length]) });
+  }
+  let wrote = false;
+  for (const p of plans) {
+    if (p.upserts.length) await sbUpsert(p.t, p.upserts);
+    if (p.deletes.length) await sbSoftDelete(p.t, p.deletes);
+    p.ids.forEach(id => { SB_SYNC.snap[p.t][id] = local[p.t][id] ? sbHashOf(local[p.t][id]) : SB_DEL; });
+    wrote = true;
+  }
+  if (wrote) {
+    if (SB.user && SB.user.email) { state._lastEditor = SB.user.email; state._lastEditedAt = new Date().toISOString(); }
+    sbPersist();
+  }
+}
+
+// The data and the sync record describe each other, so they are always stored as a pair: data first.
+// A sync record newer than the stored data makes the next page load read the old data as local edits
+// and deletions. If the data cannot be stored, the old record stays with the old data.
+function sbStoreState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch (e) {
+    sbLog({ op: 'error', msg: 'שמירת הנתונים בדפדפן נכשלה: ' + (e && e.name) });
+    return false;
+  }
+}
+
+function sbWriteSyncRecord() {
+  localStorage.setItem(SB_SYNC_KEY, JSON.stringify({ cur: SB_SYNC.cur, snap: SB_SYNC.snap }));
+}
+
+function sbPersist() {
+  if (sbStoreState()) {
+    try { sbWriteSyncRecord(); } catch (e) {}
+  }
+  SB.rowUpdated = Object.values(SB_SYNC.cur).reduce((a, b) => sbMaxTs(a, b), null);
+}
+
+// Small ring log of sync decisions, kept in localStorage so a future incident can be traced.
+function sbLog(entry) {
+  try {
+    const k = 'mortgage-crm-sync-log';
+    const a = JSON.parse(localStorage.getItem(k) || '[]');
+    a.push(Object.assign({ at: new Date().toISOString() }, entry));
+    while (a.length > 50) a.shift();
+    localStorage.setItem(k, JSON.stringify(a));
+  } catch (e) {}
+}
+
+let _sbCycleBusy = false;
+let _sbCycleQueued = null;
+async function sbSyncCycle(opts) {
+  opts = opts || {};
+  if (!SB.token || SB.mode !== 'on') return null;
+  if (_sbCycleBusy) {
+    _sbCycleQueued = { pull: !!(_sbCycleQueued && _sbCycleQueued.pull) || !!opts.pull };
+    return null;
+  }
+  _sbCycleBusy = true;
+  let error = null;
+  try {
+    const pull = !!opts.pull && !(SB_SYNC.pulled && _isModalOpen());
+    if (pull) await sbPullAndRebuild();
+    if (SB_SYNC.pulled) await sbPushLocal();
+    sbBadge('ok');
+    sbUpdateLast();
+  } catch (e) {
+    error = e && e.message ? e.message : String(e);
+    sbLog({ op: 'error', msg: error, clients: (state.clients || []).length, trash: (state.trash || []).length });
+    sbBadge('err', error);
+  } finally {
+    _sbCycleBusy = false;
+    if (_sbCycleQueued) {
+      const q = _sbCycleQueued;
+      _sbCycleQueued = null;
+      setTimeout(() => sbSyncCycle(q), 0);
+    }
+  }
+  return error;
+}
+
+function sbPullState() { return sbSyncCycle({ pull: true }); }
+function sbPushState() { return sbSyncCycle({ pull: false }); }
+
+let _sbSaveTimer = null;
+let _sbSavePending = false; // a local change is waiting to be pushed (see sbPullAndRebuild)
+function sbQueueSave() {
+  if (SB.mode !== 'on' || !SB_SYNC.pulled) return;
+  clearTimeout(_sbSaveTimer);
+  _sbSavePending = true;
+  _sbSaveTimer = setTimeout(() => { _sbSavePending = false; sbSyncCycle({ pull: false }); }, 300);
+}
+
+function saveNow() {
+  save();
+  if (typeof SB !== 'undefined' && SB.mode === 'on') sbQueueSave();
+}
+
+setInterval(function () {
+  if (SB.mode === 'on' && SB.token && !document.hidden) sbPullState();
+}, SB_POLL_MS);
+
+function sbConnectRT() {
+  if (SB_GUEST_MODE) return;
+  if (!SB.token || SB.mode !== 'on') return;
+  if (SB.ws) { try { SB.ws.close(); } catch (e) {} }
+  const url = SB_URL.replace('https://', 'wss://') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(SB_KEY) + '&vsn=1.0.0';
+  let ws;
+  try { ws = new WebSocket(url); } catch (e) { return; }
+  SB.ws = ws;
+  ws.onopen = function () {
+    Object.keys(SB_TABLES).forEach((k, i) => {
+      const table = SB_TABLES[k];
+      ws.send(JSON.stringify({ topic: 'realtime:public:' + table, event: 'phx_join',
+        payload: { config: { postgres_changes: [{ event: '*', schema: 'public', table }] }, access_token: SB.token },
+        ref: String(i + 1) }));
+    });
+    SB.hb = setInterval(function () {
+      try { ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: 'hb' })); } catch (e) {}
+    }, 25000);
+  };
+  ws.onmessage = function (e) {
+    try {
+      const m = JSON.parse(e.data);
+      if (m.event === 'postgres_changes') sbPullState();
+    } catch (err) {}
+  };
+  ws.onclose = function () {
+    clearInterval(SB.hb);
+    if (SB.mode !== 'on') return;
+    SB.wsRetry = (SB.wsRetry || 0) + 1;
+    setTimeout(sbConnectRT, Math.min(30000, 1000 * Math.pow(2, SB.wsRetry)));
+  };
+  ws.onerror = function () {};
+}
+
+window.addEventListener('pageshow', function (e) {
+  if (e.persisted && SB.mode === 'on') { sbConnectRT(); sbPullState(); }
+});
 
 function sbBadge(st,msg){
   var dot=document.getElementById('sb-dot');
@@ -23782,7 +24318,7 @@ function sbOpenDiagnostic(){
     var lastEdit = (state && state._lastEditedAt) ? new Date(state._lastEditedAt).toLocaleString('he-IL') : '—';
     var lastBy = (state && state._lastEditor) || '—';
     var rowUpd = (typeof SB !== 'undefined' && SB.rowUpdated) ? new Date(SB.rowUpdated).toLocaleString('he-IL') : '—';
-    var pendingFlag = (typeof SB !== 'undefined' && SB.pending) ? 'כן' : 'לא';
+    var pendingFlag = (typeof _sbCycleBusy !== 'undefined' && _sbCycleBusy) ? 'כן' : 'לא';
 
     // --- Clock-skew detection: decode current session token and compare iat to local clock
     var tok = (typeof SB !== 'undefined' && SB.token) ? SB.token : null;
@@ -23954,22 +24490,10 @@ async function sbStartGuest(){
   SB.user = {id: null, email: 'guest@local'};
   SB.mode = 'on';
   sbBadge('sync');
-  try {
-    var rg = await sbFetchState();
-    if (rg.state && Object.keys(rg.state).length > 0) {
-      SB.rowUpdated = rg.updated_at;
-      sbApplyRemoteState(rg.state);
-      renderKanban();
-      switchTab(currentTab || 'dashboard');
-      sbBadge('ok'); sbUpdateLast();
-    } else {
-      await sbPushState();
-    }
-    sbHeaderShow();
-  } catch(e) {
-    sbBadge('err', e.message);
-    SB.mode = 'off';
-  }
+  const err = await sbSyncCycle({ pull: true });
+  if (!err) renderKanban();
+  sbConnectRT();
+  sbHeaderShow();
 }
 async function sbStart(source){
   if (SB_GUEST_MODE) { return sbStartGuest(); }
@@ -23977,37 +24501,25 @@ async function sbStart(source){
   if(!sess){sbLoginOpen();return}
   if(sess.stale){var refreshed=await sbRefresh();if(!refreshed){sbLoginOpen();return}}
   else sbApplySession(sess.s);
+  SB.mode='on';
   sbBadge('sync');
-  try{
-    var r=await sbFetchState();
-    if(r.state&&Object.keys(r.state).length>0){
-      SB.rowUpdated=r.updated_at;
-      sbApplyRemoteState(r.state);
-      renderKanban();
-      // Restore last view now that remote state is loaded
-      try {
-        var _lv = JSON.parse(localStorage.getItem('mortgage_crm_lastView')||'null');
-        if (_lv && _lv.tab === 'detail' && _lv.clientId && state.clients.some(function(c){return c.id===_lv.clientId})) {
-          currentClientId = _lv.clientId;
-          switchTab('detail');
-        } else if (_lv && ['dashboard','control','leads','clients','tasks','settings'].includes(_lv.tab)) {
-          switchTab(_lv.tab);
-        } else {
-          switchTab(currentTab||'dashboard');
-        }
-      } catch(e) { switchTab(currentTab||'dashboard'); }
-      SB.mode='on';sbBadge('ok');sbUpdateLast();
-    } else {
-      SB.mode='on';
-      await sbPushState();
-    }
-    sbConnectRT();
-    sbHeaderShow();
-  }catch(e){
-    sbBadge('err',e.message);
-    SB.mode='off';
-    // הושתק זמנית בזמן התקלה בסופרבייס — בלי alert, רק סימן בסטטוס
+  const err = await sbSyncCycle({ pull: true });
+  if (!err) {
+    renderKanban();
+    try {
+      var _lv = JSON.parse(localStorage.getItem('mortgage_crm_lastView')||'null');
+      if (_lv && _lv.tab === 'detail' && _lv.clientId && state.clients.some(function(c){return c.id===_lv.clientId})) {
+        currentClientId = _lv.clientId;
+        switchTab('detail');
+      } else if (_lv && ['dashboard','control','leads','clients','tasks','settings'].includes(_lv.tab)) {
+        switchTab(_lv.tab);
+      } else {
+        switchTab(currentTab||'dashboard');
+      }
+    } catch(e) { switchTab(currentTab||'dashboard'); }
   }
+  sbConnectRT();
+  sbHeaderShow();
 }
 
 // Hook into save() — pushes to cloud when connected, and attempts to RE-CONNECT when a save
@@ -24077,11 +24589,8 @@ async function sbForcePushNow(){
     sbBadge('saving');
     // Refresh token if we're close to expiry (prevents a silent 401 chain of failed pushes)
     try { await sbRefresh(); } catch(e){}
-    await sbPushState();
-    // Then pull — bring in anything other devices pushed meanwhile
-    SB.rowUpdated = null; // force sbPullState to re-apply even if version matches
-    SB.pending = false;
-    await sbPullState();
+    const err = await sbSyncCycle({ pull: true });
+    if (err) throw new Error(err);
     _toast('✓ סנכרון הסתיים — ' + (state.clients || []).length + ' לקוחות בענן', '#16a34a');
     if (currentTab === 'detail') renderClientDetail();
     if (currentTab === 'tasks') renderTasksTab();
@@ -24488,6 +24997,8 @@ async function portalPush(c, force) {
 }
 async function portalSyncAll() {
   if (!portalOn()) return;
+  // Never publish before the first cloud pull: the page would show the client this browser's older copy.
+  if (typeof SB_SYNC !== 'undefined' && !SB_SYNC.pulled) return;
   var list = state.clients.filter(function (c) { return c.portalToken; });
   for (var i = 0; i < list.length; i++) { try { await portalPush(list[i]); } catch (e) {} }
   var tr = (state.trash || []).filter(function (c) { return c.portalToken && (!c.portalDisabled || c._portalPending); }), sw = false; // trashed clients: links must be off
@@ -24497,7 +25008,7 @@ async function portalSyncAll() {
   }
   if (sw) save();
 }
-function portalSchedule() { clearTimeout(PORTAL.timer); PORTAL.timer = setTimeout(portalSyncAll, 2500); }
+function portalSchedule() { clearTimeout(PORTAL.timer); PORTAL.timer = setTimeout(portalSyncAll, 800); }
 
 async function portalPullSent() {
   if (!portalOn()) return;
@@ -24923,6 +25434,13 @@ async function chatMark(id, field, val) {
     { // "בוצע" מתייג את ההודעה "הפכה לתזכורת/למשימה" ולא את המקורית
       var _tag = ms.filter(function (x) { return x.reply_to === m.id && (x.kind === 'reminder' || x.kind === 'task'); }).pop();
       await chatSystem(c, { id: _tag ? _tag.id : m.id, origId: m.id }, 'done', 'בוצע בתאריך ' + chatDate(new Date()));
+      // Flag the linked task so the periodic scanner (chatTaskDoneScan) doesn't post a
+      // second "בוצע" when the matching task later gets marked done in the tasks tab —
+      // that was the source of the double "בוצע בתאריך" lines the client saw.
+      try {
+        var _linked = (c.tasks || []).find(function (t) { return t.chatMsgId === m.id; });
+        if (_linked) { _linked.chatDoneSent = true; _linked.status = 'done'; _linked.done = true; if (!_linked.doneAt) _linked.doneAt = now(); save(); }
+      } catch (e) {}
     }
   CHAT.att = CHAT.att.filter(function (a) { return a.id !== id; });
   if (m.sender === 'client' && !m.is_read || m.pinned && !m.handled) CHAT.att.push(m);
@@ -24945,18 +25463,33 @@ async function chatSystem(c, m, kind, body) {
   } catch (e) { console.warn('chat system msg failed', e); }
 }
 // משימת תזכורת שבוצעה ב-CRM → הודעת "בוצע בתאריך" ללקוח
+// Guard against racing polls and double-clicks with a lock + a DB round-trip
+// that checks whether a "done" tag already exists before posting.
+var _chatDoneBusy = {};
 async function chatTaskDoneScan() {
   for (var i = 0; i < state.clients.length; i++) {
     var c = state.clients[i]; if (!c.portalToken) continue;
     for (var j = 0; j < (c.tasks || []).length; j++) {
       var t = c.tasks[j];
       if (!t.chatMsgId || t.chatDoneSent || !(t.status === 'done' || t.done)) continue;
-      t.chatDoneSent = true; save();
+      if (_chatDoneBusy[t.id]) continue; // another poll is already handling this task
+      _chatDoneBusy[t.id] = true;
       try {
         var tagId = t.chatMsgId;
         try { var tr = await chatFetch('/rest/v1/portal_messages?select=id&reply_to=eq.' + encodeURIComponent(t.chatMsgId) + '&kind=eq.reminder&order=created_at.desc&limit=1'); var tj = await tr.json(); if (tj[0]) tagId = tj[0].id; } catch (e2) {}
-        await chatFetch('/rest/v1/portal_messages', { method: 'POST', body: JSON.stringify({ token: c.portalToken, client_id: c.id, sender: 'system', body: 'בוצע בתאריך ' + chatDate(t.doneAt ? new Date(t.doneAt) : new Date()), reply_to: tagId, kind: 'done' }), prefer: 'return=minimal' });
-      } catch (e) { t.chatDoneSent = false; }
+        // Check if a "done" message already exists for the original chat msg OR its reminder tag — if so, don't post a second one.
+        var alreadyDone = false;
+        try {
+          var ids = [t.chatMsgId]; if (tagId && tagId !== t.chatMsgId) ids.push(tagId);
+          var dr = await chatFetch('/rest/v1/portal_messages?select=id&kind=eq.done&reply_to=in.(' + ids.map(encodeURIComponent).join(',') + ')&limit=1');
+          var dj = await dr.json(); if (Array.isArray(dj) && dj.length) alreadyDone = true;
+        } catch (e3) {}
+        if (alreadyDone) { t.chatDoneSent = true; save(); continue; }
+        t.chatDoneSent = true; save();
+        try {
+          await chatFetch('/rest/v1/portal_messages', { method: 'POST', body: JSON.stringify({ token: c.portalToken, client_id: c.id, sender: 'system', body: 'בוצע בתאריך ' + chatDate(t.doneAt ? new Date(t.doneAt) : new Date()), reply_to: tagId, kind: 'done' }), prefer: 'return=minimal' });
+        } catch (e) { t.chatDoneSent = false; save(); }
+      } finally { delete _chatDoneBusy[t.id]; }
     }
   }
 }
@@ -25018,7 +25551,7 @@ async function chatInboxOpen() {
 }
 function chatInboxClose() { var p = document.getElementById('chatInbox'); if (p) p.style.display = 'none'; }
 function chatBack() { chatClose(); chatInboxOpen(); }
-setInterval(chatPoll, 20000);
+setInterval(chatPoll, 5000);
 setTimeout(chatPoll, 8000);
 setTimeout(chatFab, 1500);
 
