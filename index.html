@@ -23576,15 +23576,56 @@ async function sbSignOut(){
 }
 
 // Rolling local snapshots (kept for the settings snapshot UI and manual recovery).
-function _writeLocalSnapshot(){
+// localStorage is capped at ~5MB per site. 20 full copies (~600KB each) filled it up, and then
+// the login session and the sync record could not be saved. The ring now stays under SNAP_MAX
+// characters; older copies move to IndexedDB (much larger) instead of being thrown away.
+var SNAP_KEY = 'mortgage-crm-snapshots', SNAP_MAX = 1500000;
+function _snapArchive(entries){
+  return new Promise(function(res){
+    if (!entries.length) return res(true);
+    try{
+      var rq = indexedDB.open('mortgage-crm-archive', 1);
+      rq.onupgradeneeded = function(){ rq.result.createObjectStore('snapshots', { autoIncrement: true }); };
+      rq.onsuccess = function(){
+        try{
+          var tx = rq.result.transaction('snapshots', 'readwrite'), st = tx.objectStore('snapshots');
+          entries.forEach(function(e){ st.add(e); });
+          tx.oncomplete = function(){ res(true); }; tx.onerror = tx.onabort = function(){ res(false); };
+        }catch(e){ res(false); }
+      };
+      rq.onerror = function(){ res(false); };
+    }catch(e){ res(false); }
+  });
+}
+async function _snapFit(arr){
+  var keep = [];
+  for (var i = arr.length - 1; i >= 0; i--) {
+    var cand = [arr[i]].concat(keep);
+    if (keep.length && JSON.stringify(cand).length > SNAP_MAX) break;
+    keep = cand;
+  }
+  var moved = arr.slice(0, arr.length - keep.length);
+  if (moved.length && !(await _snapArchive(moved))) return false; // archive failed: change nothing
+  try { localStorage.setItem(SNAP_KEY, JSON.stringify(keep)); return true; } catch (e) { return false; }
+}
+async function _snapTrim(){
   try{
-    var key = 'mortgage-crm-snapshots';
-    var arr = JSON.parse(localStorage.getItem(key) || '[]');
-    arr.push({ at: new Date().toISOString(), clientsCount: (state.clients||[]).length, state: state });
-    while (arr.length > 20) arr.shift();
-    localStorage.setItem(key, JSON.stringify(arr));
+    var raw = localStorage.getItem(SNAP_KEY);
+    if (!raw || raw.length <= SNAP_MAX) return;
+    await _snapFit(JSON.parse(raw));
   }catch(e){}
 }
+var _snapBusy = false;
+async function _writeLocalSnapshot(){
+  if (_snapBusy) return; _snapBusy = true;
+  try{
+    var arr = JSON.parse(localStorage.getItem(SNAP_KEY) || '[]');
+    arr.push({ at: new Date().toISOString(), clientsCount: (state.clients||[]).length, state: JSON.parse(JSON.stringify(state)) });
+    await _snapFit(arr);
+  }catch(e){}
+  _snapBusy = false;
+}
+_snapTrim();
 function listLocalSnapshots(){
   try { return JSON.parse(localStorage.getItem('mortgage-crm-snapshots') || '[]'); } catch(e){ return []; }
 }
