@@ -20234,13 +20234,78 @@ function openClientMessage(clientId, channel) {
     <div style="display:flex;flex-direction:column;gap:6px;max-height:55vh;overflow-y:auto">
       ${row('__pay', '💰 <b>דרישת תשלום</b> <span style="color:#a16207;font-size:12px">— מקלידים סכום, המע"מ מחושב לבד</span>', 'background:#fef9c3;border-color:#eab308')}
       ${templates.map(t => row(escapeAttr(t.id), escapeHtml(t.title || 'תבנית'))).join('')}
-      ${row('', '✍️ הודעה חופשית (בלי תבנית)', 'color:#64748b')}
+      ${row('__free', '✍️ <b>הודעה חופשית</b> <span style="color:#64748b;font-size:12px">— נושא + ברכת פתיחה וסיום, את התוכן כותבים לבד</span>')}
     </div>
     <div class="modal-actions"><button class="btn secondary" onclick="closeModal()">סגור</button></div>
   `);
 }
+// ----- ✍️ הודעה חופשית: ברכת זמן + שם בפתיחה, ברכה בסוף, ונושא (מייל: שורת נושא · וואטסאפ: מודגש) -----
+const DEFAULT_FREE_MSG = { opening: '{ברכה} {שם},', closing: 'בברכה,\nיצחק' };
+function freeMsgTpl() {
+  const s = (state.settings && state.settings.freeMessage) || {};
+  return { opening: s.opening != null ? s.opening : DEFAULT_FREE_MSG.opening, closing: s.closing != null ? s.closing : DEFAULT_FREE_MSG.closing };
+}
+function updateFreeMsgTpl(field, val) { const t = freeMsgTpl(); t[field] = val; state.settings.freeMessage = t; save(); }
+function openFreeMessage(clientId, channel) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const fm = freeMsgTpl();
+  const fill = s => String(s || '').replace(/\{ברכה\}/g, greetingByHour()).replace(/\{שם\}/g, _payFirstName(c));
+  const start = fill(fm.opening) + '\n\n';
+  const body = start + '\n\n' + fill(fm.closing);
+  const emails = _cmEmails(c);
+  const isWa = channel !== 'email';
+  showModal(`
+    <h2 class="modal-title">✍️ הודעה חופשית · ${isWa ? '💬 WhatsApp' : '📧 מייל'}</h2>
+    <div class="form-group"><label>נושא <span style="font-size:11px;color:var(--muted)">(${isWa ? 'יופיע מודגש בראש ההודעה' : 'שורת הנושא של המייל'} · אפשר להשאיר ריק)</span></label>
+      <input id="fmSubject" style="width:100%" placeholder="לדוגמה: עדכון לגבי התיק" oninput="_fmPreview()"></div>
+    ${!isWa && emails.length > 1 ? `<div class="form-group"><label>אל</label><select id="fmTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e)}">${escapeHtml(e)}</option>`).join('')}</select></div>`
+      : !isWa ? `<input type="hidden" id="fmTo" value="${escapeAttr(emails[0] || '')}">` : ''}
+    <div class="form-group"><label>ההודעה</label>
+      <textarea id="fmBody" oninput="_fmPreview()" style="width:100%;min-height:220px;font-family:inherit;padding:10px;border:1px solid var(--border);border-radius:8px">${escapeHtml(body)}</textarea></div>
+    ${isWa ? `<div class="form-group" style="margin-bottom:0"><label style="font-size:12px">תצוגה מקדימה</label><div id="fmPreview" style="background:#dcf8c6;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-wrap:break-word;min-height:60px"></div></div>` : ''}
+    <div class="modal-actions">
+      <button class="btn" style="background:${isWa ? '#22c55e' : '#3b82f6'}" onclick="sendFreeMessage('${clientId}','${isWa ? 'whatsapp' : 'email'}')">${isWa ? '💬 פתח WhatsApp' : '📧 פתח ב-Gmail'}</button>
+      <button class="btn secondary" onclick="openClientMessage('${clientId}','${isWa ? 'whatsapp' : 'email'}')">← חזרה</button>
+      <button class="btn secondary" onclick="closeModal()">ביטול</button>
+    </div>
+  `);
+  _fmPreview();
+  setTimeout(() => { const b = document.getElementById('fmBody'); if (b) { b.focus(); b.setSelectionRange(start.length, start.length); } }, 50);
+}
+function _fmWaText() {
+  const subj = (document.getElementById('fmSubject')?.value || '').trim();
+  const body = document.getElementById('fmBody')?.value || '';
+  return (subj ? '*' + subj + '*\n\n' : '') + body;
+}
+function _fmPreview() {
+  const p = document.getElementById('fmPreview'); if (!p) return;
+  p.innerHTML = escapeHtml(_fmWaText()).replace(/\*([^\*\n]+?)\*/g, '<strong>$1</strong>');
+}
+function sendFreeMessage(clientId, channel) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const subject = (document.getElementById('fmSubject')?.value || '').trim();
+  const body = document.getElementById('fmBody')?.value || '';
+  if (channel === 'whatsapp') {
+    let phone = (c.phone || '').replace(/[^0-9]/g, '');
+    if (!phone) { alert('אין מספר טלפון'); return; }
+    if (phone.startsWith('0')) phone = '972' + phone.slice(1);
+    const text = _fmWaText();
+    const a = document.createElement('a');
+    a.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text); a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    logCommunication(clientId, 'whatsapp', { to: phone, body: text, messagePreview: text.slice(0, 200) });
+  } else {
+    const to = document.getElementById('fmTo')?.value || '';
+    if (!to) { alert('אין מייל ללקוח'); return; }
+    window.open('https://mail.google.com/mail/?authuser=a035591712@gmail.com&view=cm&fs=1&to=' + encodeURIComponent(to) + '&su=' + encodeURIComponent(subject || 'בנוגע לתיק המשכנתא') + '&body=' + encodeURIComponent(body), '_blank', 'noopener');
+    logCommunication(clientId, 'email', { to, subject: subject || 'בנוגע לתיק המשכנתא', body });
+  }
+  closeModal();
+}
+
 function _cmPick(clientId, channel, tid) {
   if (tid === '__pay') { openPaymentRequest(clientId, channel); return; }
+  if (tid === '__free') { openFreeMessage(clientId, channel); return; }
   if (channel === 'email') {
     openClientEmail(clientId);
     const s = document.getElementById('emailTemplate');
@@ -21998,6 +22063,14 @@ function renderSettingsSection(id) {
         <div style="align-self:flex-end"><button class="btn secondary small" onclick="resetPaymentTpl()">🔄 שחזר</button></div>
       </div>
       <div class="form-group" style="margin-top:8px;margin-bottom:0"><label style="font-size:12px">נוסח ההודעה</label><textarea style="width:100%;min-height:260px;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:6px" onchange="updatePaymentTpl('body',this.value)">${escapeHtml(payTpl().body)}</textarea></div>
+    </div>
+    <div class="panel" style="border:2px solid #94a3b8">
+      <h2 class="panel-title">✍️ הודעה חופשית — פתיחה וסיום</h2>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">נכנסים אוטומטית בכל הודעה חופשית. משתנים: <code>{ברכה}</code> (לפי השעה), <code>{שם}</code> (הלווה הראשון).</div>
+      <div class="form-row">
+        <div class="form-group" style="margin:0;flex:1"><label style="font-size:12px">פתיחה</label><textarea style="width:100%;min-height:60px;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:6px" onchange="updateFreeMsgTpl('opening',this.value)">${escapeHtml(freeMsgTpl().opening)}</textarea></div>
+        <div class="form-group" style="margin:0;flex:1"><label style="font-size:12px">סיום</label><textarea style="width:100%;min-height:60px;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:6px" onchange="updateFreeMsgTpl('closing',this.value)">${escapeHtml(freeMsgTpl().closing)}</textarea></div>
+      </div>
     </div>
     <div class="panel">
       <h2 class="panel-title">💬📧 תבניות הודעה ללקוח (${(state.settings.whatsappTemplates||[]).length})</h2>
