@@ -10495,9 +10495,7 @@ function _setDismissedAlertsSig(sig) {
 function dismissTaskAlertsFloat() {
   const alerts = getUpcomingTaskAlerts(5).filter(a => a.dueSoon || a.overdue);
   _setDismissedAlertsSig(_taskAlertsSignature(alerts));
-  const el = document.getElementById('floatTaskAlerts');
-  if (el) el.remove();
-  document.getElementById('floatTaskAlertsBtn')?.remove();
+  refreshTaskAlertsFloat(); // החלון נסגר ונשאר כפתור אפור
 }
 // במובייל ההתראות מתחילות ככפתור צף קטן (אפשר לגרור אותו לכל מקום); לחיצה פותחת, "—" ממזער חזרה, "×" סוגר.
 function _alertsIsMobile() { return window.innerWidth < 768; }
@@ -10509,9 +10507,9 @@ function setTaskAlertsMin(min) {
   try { localStorage.setItem('alertsFloatMin', min ? '1' : '0'); } catch (e) {}
   refreshTaskAlertsFloat();
 }
-function _renderAlertsBubble(alerts) {
+function _renderAlertsBubble(alerts, seen) {
   const size = 56, overdue = alerts.some(a => a.overdue);
-  const color = overdue ? '#ef4444' : '#f59e0b';
+  const color = seen ? '#64748b' : (overdue ? '#ef4444' : '#f59e0b'); // אפור = נסגר ב-×, אין חדש
   let b = document.getElementById('floatTaskAlertsBtn');
   if (b) { // כבר קיים — רק לעדכן מספר וצבע, בלי להזיז
     b.style.background = color;
@@ -10538,7 +10536,7 @@ function _renderAlertsBubble(alerts) {
   b.addEventListener('pointerup', () => {
     if (!down) return; down = false; b.style.cursor = 'grab';
     if (moved) { try { localStorage.setItem('alertsBtnPos', JSON.stringify({ x: b.offsetLeft, y: b.offsetTop })); } catch (e) {} }
-    else setTaskAlertsMin(false);
+    else { _setDismissedAlertsSig(''); setTaskAlertsMin(false); }
   });
   b.addEventListener('pointercancel', () => { down = false; });
   document.body.appendChild(b);
@@ -10553,12 +10551,13 @@ function refreshTaskAlertsFloat() {
   // If the user dismissed this exact alert set (same tasks, same days), stay hidden until it changes.
   const sig = _taskAlertsSignature(alerts);
   if (_getDismissedAlertsSig() === sig) {
+    // נסגר ב-× — נשאר כפתור אפור קטן כדי שאפשר יהיה לפתוח שוב
     if (existing) existing.remove();
-    if (bubble) bubble.remove();
+    _renderAlertsBubble(alerts, true);
     return;
   }
   if (existing) existing.remove();
-  if (_alertsMinimized()) { _renderAlertsBubble(alerts); return; }
+  if (_alertsMinimized()) { _renderAlertsBubble(alerts, false); return; }
   if (bubble) bubble.remove();
   const mob = _alertsIsMobile();
   const div = document.createElement('div');
