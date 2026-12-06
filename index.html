@@ -10137,7 +10137,7 @@ function renderSignatureMessage(scope) {
     : scope === 'done'
       ? 'להלן המסמכים שהתקבלו:'
       : 'להלן המסמכים הנדרשים לפני החתימה:';
-  const idReminder = '\n⚠️ נא להצטייד בת"ז + ספח מקוריים.\n';
+  const idReminder = '\nחשוב: נא להצטייד בת"ז + ספח מקוריים.\n';
   const closing = scope === 'missing'
     ? '\nאבקש להשלים בהקדם.' + idReminder + '\nתודה.\nיצחק'
     : scope === 'done'
@@ -27191,6 +27191,32 @@ async function sigDecline(cid) {
   wrap('signEmail', a => (signClient() || {}).id || (typeof SIGNX !== 'undefined' ? SIGNX.cid : null));
   wrap('openWhatsAppDialog', a => a[0]);
   wrap('openClientEmail', a => a[0]);
+})();
+
+// ===== וואטסאפ: אימוג'ים בתוך טקסט ההודעה מגיעים ללקוח כ-"�" — מנקים לפני הפתיחה =====
+function _waSafeText(s) {
+  return String(s || '')
+    .replace(/✅|✔️/g, '✓').replace(/☑️/g, '☑')
+    .replace(/[\u{1F000}-\u{1FAFF}]/gu, '')                       // אימוג'ים "מלאים" (📋 🤝 🎉 ⏰ וכו')
+    .replace(/[\u23E9-\u23FA\u2600-\u27BF\u2B50\u2B55]/g, ch => '✓✔☐☑★'.indexOf(ch) >= 0 ? ch : '') // ⚠ ☀ ✍ וכו'
+    .replace(/[\uFE0F\u200D]/g, '')
+    .replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+|[ \t]+$/gm, '');
+}
+function _waSafeUrl(url) {
+  const s = String(url || '');
+  if (!/wa\.me\/|api\.whatsapp\.com|whatsapp:\/\//i.test(s)) return url;
+  const i = s.indexOf('text='); if (i < 0) return url;
+  const j = s.indexOf('&', i); const raw = s.slice(i + 5, j < 0 ? s.length : j);
+  let txt; try { txt = decodeURIComponent(raw); } catch (e) { return url; }
+  return s.slice(0, i + 5) + encodeURIComponent(_waSafeText(txt)) + (j < 0 ? '' : s.slice(j));
+}
+(function () {
+  const _open = window.open;
+  window.open = function (url, ...rest) { return _open.call(window, _waSafeUrl(url), ...rest); };
+  document.addEventListener('click', function (e) { // קישורי <a> (כולל a.click() מהקוד)
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (a && /wa\.me\/|api\.whatsapp\.com/i.test(a.href)) a.href = _waSafeUrl(a.href);
+  }, true);
 })();
 </script>
 </body>
