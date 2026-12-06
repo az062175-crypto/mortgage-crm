@@ -10137,7 +10137,7 @@ function renderSignatureMessage(scope) {
     : scope === 'done'
       ? 'להלן המסמכים שהתקבלו:'
       : 'להלן המסמכים הנדרשים לפני החתימה:';
-  const idReminder = '\n*חשוב: נא להצטייד בת״ז + ספח מקוריים*\n'; // מודגש בוואטסאפ; במייל — שורה מודגשת
+  const idReminder = '\n★ *חשוב: נא להצטייד בת״ז + ספח מקוריים*\n'; // ★ עובר בוואטסאפ (אימוג'ים לא); הכוכביות = מודגש
   const closing = scope === 'missing'
     ? '\nאבקש להשלים בהקדם.' + idReminder + '\nתודה.\nיצחק'
     : scope === 'done'
@@ -18658,7 +18658,7 @@ function buildStyledEmailHtml(bodyText, type) {
     }
     // Regular text
     else {
-      parts.push(`<div style="${BASE};padding:4px 0;line-height:1.7">${escapeHtml(line)}</div>`);
+      parts.push(`<div style="${BASE};padding:4px 0;line-height:1.7">${escapeHtml(line).replace(/\*([^*\n]+)\*/g, '<b>$1</b>')}</div>`);
     }
   });
   return `<div dir="rtl" style="${BASE};max-width:640px;margin:0 auto;padding:20px 24px;line-height:1.6">${parts.join('')}</div>`;
@@ -27196,7 +27196,7 @@ async function sigDecline(cid) {
 // ===== וואטסאפ: אימוג'ים בתוך טקסט ההודעה מגיעים ללקוח כ-"�" — מנקים לפני הפתיחה =====
 function _waSafeText(s) {
   return String(s || '')
-    .replace(/✅|✔️/g, '✓').replace(/☑️/g, '☑')
+    .replace(/✅|✔️/g, '✓').replace(/☑️/g, '☑').replace(/⚠️?|❗|‼️?|🚨|🔴|📌|⭐/gu, '★') // בבדיקה אצל יצחק רק ★ עבר
     .replace(/[\u{1F000}-\u{1FAFF}]/gu, '')                       // אימוג'ים "מלאים" (📋 🤝 🎉 ⏰ וכו')
     .replace(/[\u23E9-\u23FA\u2600-\u27BF\u2B50\u2B55]/g, ch => '✓✔☐☑★'.indexOf(ch) >= 0 ? ch : '') // ⚠ ☀ ✍ וכו'
     .replace(/[\uFE0F\u200D]/g, '')
