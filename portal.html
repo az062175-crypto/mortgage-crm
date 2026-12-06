@@ -132,7 +132,7 @@ function render(){
   var hasStage=function(id){return stages.some(function(s){return s.id===id;});};
   var stLabel=function(id){var s=stages.find(function(x){return x.id===id;});return s?s.label:'';};
   if(hasStage('appraisal')&&ap0){
-    var vn=ap0.tenant?'מספר טלפון של השוכר לתיאום ביקור השמאי':'מספר טלפון לתיאום ביקור השמאי';
+    var vn=ap0.tenant?'מספר טלפון של השוכר לתיאום ביקור השמאי':(ap0.seller?'מספר טלפון של המוכר לתיאום ביקור השמאי':'מספר טלפון לתיאום ביקור השמאי');
     if(ap0.tenant){/* יש שוכר: הטלפון שלו ממולא בקבוצה "פרטי השוכר" בשלב הגשה */}
     else if(!ap0.contact){if(ap0.ready!=='done')pItems.push({it:{id:ap0.contactKey,name:vn,phone:true},stage:stLabel('appraisal'),sid:'appraisal'});}
     else if(ap0.filled)doneMine.push({it:{id:ap0.contactKey,name:vn,phone:true,done:true},stage:stLabel('appraisal')});
@@ -352,7 +352,7 @@ async function mark(id,val){
 }
 
 load(true);
-setInterval(function(){if(!S.busy&&!document.hidden)load(false);},30000);
+setInterval(function(){if(!S.busy&&!document.hidden)load(false);},15000);
 
 // ===== צ'אט עם היועץ (סגנון וואטסאפ) =====
 // במסך רחב הצ'אט פתוח תמיד בצד; במסך צר (טלפון) נפתח ונסגר בכפתור 💬
@@ -411,8 +411,13 @@ async function chSend(){
   catch(e){alert('ההודעה לא נשלחה. נסה שוב.');}
   CH.busy=false;
 }
-setInterval(chPoll,15000);
+setInterval(chPoll,4000);
 setTimeout(chPoll,1500);
+// כשהלקוח חוזר ללשונית/לאפליקציה — רענון מיידי של הצ'אט ושל המסמכים, בלי לחכות לסבב הבא
+var _pgWakeAt=0;
+function pgWake(){if(document.hidden||Date.now()-_pgWakeAt<2000)return;_pgWakeAt=Date.now();chPoll();if(!S.busy)load(false);}
+document.addEventListener('visibilitychange',pgWake);
+window.addEventListener('focus',pgWake);
 
 // ---- מסמכים לחתימה ----
 var SGN={list:[]};
@@ -422,11 +427,16 @@ function sgnDraw(){
   var w=document.getElementById('signWrap');if(!w)return;
   var pend=SGN.list.filter(function(x){return x.status==='pending';}),done=SGN.list.filter(function(x){return x.status==='signed';});
   if(!pend.length&&!done.length){w.innerHTML='';return;}
+  // מוצג רק מה שממתין לחתימה; היסטוריית החתימות נפתחת בלחיצה
   var h='<div class="card'+(pend.length?' alert':'')+'" style="margin-top:0"><h2>מסמכים לחתימה'+(pend.length?' <span class="cnt2">'+pend.length+'</span>':'')+'</h2>';
   pend.forEach(function(x){h+='<div class="item"><div class="nm">'+esc(x.title)+'</div><div class="act"><a href="'+sgnLink(x.id)+'"><button class="send" type="button">לחתימה</button></a></div></div>';});
-  done.forEach(function(x){h+='<div class="item sent"><div class="nm">'+esc(x.title)+'</div><div class="note">נחתם ב-'+sgnDate(x.signed_at)+'</div><div class="act"><button class="link" type="button" onclick="sgnView(\''+x.id+'\',this)">צפייה במסמך</button> <button class="link" type="button" onclick="sgnDownload(\''+x.id+'\',this)">הורדת עותק חתום</button></div></div>';});
+  if(done.length){
+    h+='<button class="link" type="button" aria-expanded="'+(SGN.open?'true':'false')+'" onclick="sgnToggle()" style="display:block;width:100%;text-align:start;margin-top:10px;text-decoration:none;font-weight:700">'+(SGN.open?'▲ להסתרת היסטוריית החתימות':'▼ לצפייה במסמכים שכבר חתמתם ('+done.length+') לחצו כאן')+'</button>';
+    if(SGN.open)done.forEach(function(x){h+='<div class="item sent"><div class="nm">'+esc(x.title)+'</div><div class="note">נחתם ב-'+sgnDate(x.signed_at)+'</div><div class="act"><button class="link" type="button" onclick="sgnView(\''+x.id+'\',this)">צפייה במסמך</button> <button class="link" type="button" onclick="sgnDownload(\''+x.id+'\',this)">הורדת עותק חתום</button></div></div>';});
+  }
   w.innerHTML=h+'</div>';
 }
+function sgnToggle(){SGN.open=!SGN.open;sgnDraw();}
 async function sgnLoad(){try{SGN.list=await rpc('sign_list',{p_token:TOKEN})||[];sgnDraw();}catch(e){}}
 async function sgnView(id,btn){
   var t=btn.textContent;btn.textContent='פותח…';
