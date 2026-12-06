@@ -7885,9 +7885,11 @@ function openMandateEmailDialog(clientId) {
   const c = state.clients.find(x => x.id === clientId);
   if (!c) return;
   const borrowers = c.borrowers || [];
-  const emails = [];
+  let emails = [];
   borrowers.forEach(b => { if (b.email) emails.push({ label: (b.role||'לווה') + ': ' + (b.name||''), email: b.email }); });
   if (c.email) emails.push({ label: 'מייל ראשי: ' + (c.name||''), email: c.email });
+  const _R = _rcpt(c);
+  if (!_R.isClient) emails = _R.emails.map(e => ({ label: _R.label, email: e }));
   if (emails.length === 0) { alert('אין מייל שמור ללקוח. עדכן ב"ערוך".'); return; }
   const banker = c.bankerId ? state.settings.bankers.find(b => b.id === c.bankerId) : null;
   const autoBankName = banker && banker.bank ? banker.bank.trim() : '';
@@ -13009,6 +13011,7 @@ function showModal(html) {
 }
 function closeModal() {
   document.getElementById('modalBackdrop').classList.remove('open');
+  try { CM_TO = {}; } catch (e) {} // הנמען שנבחר תקף רק לחלון ההודעה הנוכחי
   const mc = document.getElementById('modalContent');
   if (mc) delete mc.dataset.noBackdropClose;
   // If the user closed the "לקוח חדש" form without saving during a "סגרנו עסקה" flow —
@@ -13518,6 +13521,13 @@ function openNewClientModal(editClient, warningMessage) {
       </div>
     </div>
 
+    <!-- Extra contacts (קרובים / אנשי קשר נוספים) -->
+    <div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:10px;padding:10px 14px;margin-bottom:12px">
+      <div style="font-size:14px;font-weight:600;margin-bottom:6px">👥 אנשי קשר נוספים <span style="font-weight:400;font-size:12px;color:var(--muted)">— אפשר לשלוח אליהם הודעות מהכפתור "✉️ הודעה ללקוח"</span></div>
+      <div id="fExtraContactsList"></div>
+      <button type="button" class="btn secondary small" onclick="addExtraContactRow()">+ הוסף איש קשר</button>
+    </div>
+
     <!-- Deal-specific detail sections (expand based on selected purposes) -->
     <div id="fDealSections"></div>
     <!-- Tenant details (appears when property is rented) -->
@@ -13733,6 +13743,8 @@ function openNewClientModal(editClient, warningMessage) {
     if (document.getElementById('fSourceCategory')) document.getElementById('fSourceCategory').value = c.sourceCategory || '';
     if (document.getElementById('fSourceNotes')) document.getElementById('fSourceNotes').value = c.sourceNotes || '';
     document.getElementById('fNotes').value = c.notes || '';
+    // Extra contacts
+    (c.extraContacts || []).forEach(x => addExtraContactRow(x));
     // Guarantors
     if (c.guarantors && c.guarantors.length) {
       document.getElementById('fHasGuarantors').checked = true;
@@ -14680,6 +14692,30 @@ function updatePurposeLabel() {
 }
 
 let guarantorCount = 0;
+// ----- אנשי קשר נוספים בתיק: שם, קרבה (מלל חופשי), נייד, מייל -----
+function addExtraContactRow(x) {
+  x = x || {};
+  const list = document.getElementById('fExtraContactsList'); if (!list) return;
+  const div = document.createElement('div');
+  div.className = 'xcRow';
+  div.dataset.id = x.id || uid();
+  div.style.cssText = 'display:grid;grid-template-columns:1.2fr 1fr 1fr 1.4fr auto;gap:6px;margin-bottom:6px;align-items:end';
+  const inp = (cls, ph, val, type) => `<input class="${cls}" type="${type || 'text'}" placeholder="${ph}" value="${escapeAttr(val || '')}" style="width:100%;padding:6px;border:1px solid var(--border);border-radius:6px;background:#fff">`;
+  div.innerHTML = inp('xcName', 'שם', x.name) + inp('xcRel', 'קרבה (לדוגמה: אבא של הלווה)', x.relation) +
+    inp('xcPhone', 'נייד', x.phone, 'tel') + inp('xcEmail', 'מייל', x.email, 'email') +
+    `<button type="button" class="icon-btn" title="הסר" onclick="this.closest('.xcRow').remove()">✕</button>`;
+  list.appendChild(div);
+}
+function collectExtraContacts() {
+  return Array.from(document.querySelectorAll('#fExtraContactsList .xcRow')).map(r => ({
+    id: r.dataset.id,
+    name: r.querySelector('.xcName').value.trim(),
+    relation: r.querySelector('.xcRel').value.trim(),
+    phone: r.querySelector('.xcPhone').value.trim(),
+    email: r.querySelector('.xcEmail').value.trim()
+  })).filter(x => x.name || x.phone || x.email);
+}
+
 function toggleGuarantorsWrap() {
   const cb = document.getElementById('fHasGuarantors');
   document.getElementById('fGuarantorsWrap').style.display = cb.checked ? '' : 'none';
@@ -16797,6 +16833,7 @@ function submitNewClient() {
     apartmentType: (document.querySelector('input[name="fApartmentType"]:checked') || {}).value || '',
     guarantors: document.getElementById('fHasGuarantors').checked ? collectGuarantors() : [],
     supportingGuarantors: document.getElementById('fSupportingGuarantors') ? document.getElementById('fSupportingGuarantors').checked : true,
+    extraContacts: collectExtraContacts(),
     dealDetails: collectDealDetails(),
     notes: document.getElementById('fNotes').value.trim(),
   };
@@ -19442,7 +19479,7 @@ function fillTemplate(text, client) {
     bankerAddr(banker)
   ].filter(Boolean).join(' · ') : '';
   return (text||'')
-    .replace(/\{name\}/g, c.name || '')
+    .replace(/\{name\}/g, _rcptNameFor(c))
     .replace(/\{phone\}/g, c.phone || '')
     .replace(/\{propertyAddress\}/g, c.propertyAddress || '')
     .replace(/\{stage\}/g, stageInfo(c.stage).label)
@@ -19460,9 +19497,11 @@ function openClientEmail(clientId) {
   const c = state.clients.find(x => x.id === clientId);
   if (!c) return;
   const borrowers = c.borrowers || [];
-  const emails = [];
+  let emails = [];
   borrowers.forEach(b => { if (b.email) emails.push({ label: (b.role||'לווה') + ': ' + (b.name||''), email: b.email }); });
   if (c.email) emails.push({ label: 'מייל ראשי: ' + (c.name||''), email: c.email });
+  const _R = _rcpt(c);
+  if (!_R.isClient) emails = _R.emails.map(e => ({ label: _R.label, email: e }));
   if (emails.length === 0) {
     alert('אין מייל שמור ללקוח. עדכן ב"ערוך".');
     return;
@@ -19471,7 +19510,7 @@ function openClientEmail(clientId) {
   const templates = state.settings.whatsappTemplates || [];
   showModal(`
     <h2 class="modal-title">📧 שליחת מייל ללקוח</h2>
-    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">אל: <strong>${escapeHtml(c.name||'')}</strong></p>
+    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">אל: <strong>${escapeHtml(_R.isClient ? (c.name||'') : _R.label)}</strong></p>
     ${emails.length > 1 ? `
       <div class="form-group">
         <label>נמען</label>
@@ -19560,7 +19599,7 @@ function replaceTemplateVars(text, c) {
   const missing = _sections.join('\n\n');
   const purposes = (c.purposes && c.purposes.length) ? c.purposes.join(', ') : (c.purpose || '');
   return (text||'')
-    .replace(/\{name\}/g, c.name || '')
+    .replace(/\{name\}/g, _rcptNameFor(c))
     .replace(/\{phone\}/g, c.phone || '')
     .replace(/\{propertyAddress\}/g, c.propertyAddress || '')
     .replace(/\{stage\}/g, (STAGES.find(s => s.id === c.stage) || {}).label || '')
@@ -20085,12 +20124,13 @@ function maybeShowMorningBriefing() {
 function openWhatsAppDialog(clientId) {
   const c = state.clients.find(x => x.id === clientId);
   if (!c) return;
-  const phone = (c.phone||'').replace(/[^0-9]/g, '');
+  const _R = _rcpt(c);
+  const phone = (_R.phone||'').replace(/[^0-9]/g, '');
   _unifyClientTemplates();
   const templates = state.settings.whatsappTemplates || [];
   showModal(`
     <h2 class="modal-title">💬 שליחת הודעת WhatsApp</h2>
-    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">אל: <strong>${escapeHtml(c.name)}</strong>${phone?' · '+phone:' · <span style="color:var(--danger)">אין טלפון</span>'}</p>
+    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">אל: <strong>${escapeHtml(_R.isClient ? c.name : _R.label)}</strong>${phone?' · '+phone:' · <span style="color:var(--danger)">אין טלפון</span>'}</p>
     <div class="form-group">
       <label>תבנית</label>
       <select id="waTemplate" onchange="applyWhatsAppTemplate('${clientId}')">
@@ -20208,10 +20248,8 @@ function applyWhatsAppTemplate(clientId) {
 
 function sendWhatsApp(clientId) {
   const c = state.clients.find(x => x.id === clientId);
-  let phone = (c.phone||'').replace(/[^0-9]/g, '');
+  const phone = _rcptPhoneIntl(c);
   if (!phone) { alert('אין מספר טלפון'); return; }
-  // Israeli number normalization: 05X → 972 5X
-  if (phone.startsWith('0')) phone = '972' + phone.slice(1);
   const message = document.getElementById('waMessage').value;
   const url = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(message);
   const link = document.createElement('a');
@@ -20282,7 +20320,7 @@ function _payText(c, forEmail) {
   let t = payTpl().body
     .replace(/\{אחוז\}/g, _payFmt(pct))
     .replace(/\{ברכה\}/g, greetingByHour())
-    .replace(/\{שם\}/g, _payFirstName(c))
+    .replace(/\{שם\}/g, _rcpt(c).name || _payFirstName(c))
     .replace(/\{סכום\}/g, amt ? _payFmt(amt) : blank)
     .replace(/\{מעמ\}/g, amt ? _payFmt(vat) : blank)
     .replace(/\{סהכ\}/g, amt ? _payFmt(total) : blank);
@@ -20306,16 +20344,49 @@ function _cmEmails(c) {
   if (c.email) out.push(c.email);
   return out;
 }
-function openClientMessage(clientId, channel) {
+// ----- נמען: ברירת מחדל הלקוח; אפשר לבחור לווה נוסף / ערב / איש קשר נוסף -----
+var CM_TO = {}; // clientId -> key של הנמען שנבחר בחלון "הודעה ללקוח"
+function _cmRecipients(c) {
+  const out = [{ key: 'client', label: '👤 הלקוח — ' + (c.name || ''), name: _payFirstName(c), phone: c.phone || '', emails: _cmEmails(c), isClient: true }];
+  (c.borrowers || []).forEach((b, i) => {
+    if (i === 0 || !b || !(b.phone || b.email)) return;
+    out.push({ key: 'b' + i, label: '👤 ' + (b.role || 'לווה ' + (i + 1)) + ' — ' + (b.name || ''), name: b.name || '', phone: b.phone || '', emails: b.email ? [b.email] : [] });
+  });
+  (c.guarantors || []).forEach((g, i) => {
+    if (!g || !(g.phone || g.email)) return;
+    out.push({ key: 'g' + i, label: '🤝 ערב ' + (i + 1) + ' — ' + (g.name || ''), name: g.name || '', phone: g.phone || '', emails: g.email ? [g.email] : [] });
+  });
+  (c.extraContacts || []).forEach(x => {
+    if (!x || !(x.phone || x.email)) return;
+    out.push({ key: 'x' + x.id, label: '👥 ' + (x.name || 'איש קשר') + (x.relation ? ' (' + x.relation + ')' : ''), name: x.name || '', phone: x.phone || '', emails: x.email ? [x.email] : [] });
+  });
+  return out;
+}
+function _rcptNameFor(c) { try { const R = _rcpt(c); return R.isClient ? (c.name || '') : (R.name || c.name || ''); } catch (e) { return c.name || ''; } }
+function _rcpt(c) {
+  const list = _cmRecipients(c);
+  return list.find(r => r.key === (CM_TO[c.id] || 'client')) || list[0];
+}
+function _rcptPhoneIntl(c) {
+  let p = (_rcpt(c).phone || '').replace(/[^0-9]/g, '');
+  if (p.startsWith('0')) p = '972' + p.slice(1);
+  return p;
+}
+function _cmSetTo(clientId, key, channel) { CM_TO[clientId] = key; openClientMessage(clientId, channel, true); }
+
+function openClientMessage(clientId, channel, keepTo) {
   const c = state.clients.find(x => x.id === clientId); if (!c) return;
-  const hasPhone = !!(c.phone || '').replace(/[^0-9]/g, '');
-  const hasEmail = _cmEmails(c).length > 0;
+  if (!keepTo && !channel) CM_TO[clientId] = 'client'; // פתיחה חדשה מהכפתור — חוזרים ללקוח
+  const rcpts = _cmRecipients(c), R = _rcpt(c);
+  const hasPhone = !!(R.phone || '').replace(/[^0-9]/g, '');
+  const hasEmail = R.emails.length > 0;
   if (!channel) channel = hasPhone ? 'whatsapp' : (hasEmail ? 'email' : 'whatsapp');
   _unifyClientTemplates();
   const templates = state.settings.whatsappTemplates || [];
+  if ((channel === 'whatsapp' && !hasPhone && hasEmail) || (channel === 'email' && !hasEmail && hasPhone)) channel = hasPhone ? 'whatsapp' : 'email';
   const chBtn = (ch, label, ok, color) => {
     const on = channel === ch;
-    return `<button type="button" ${ok ? `onclick="openClientMessage('${clientId}','${ch}')"` : 'disabled title="אין פרטים ללקוח — עדכן ב&quot;ערוך&quot;"'}
+    return `<button type="button" ${ok ? `onclick="openClientMessage('${clientId}','${ch}',true)"` : 'disabled title="אין פרטים לנמען — עדכן ב&quot;ערוך&quot;"'}
       style="flex:1;padding:12px;font-size:16px;font-weight:700;border-radius:10px;cursor:${ok ? 'pointer' : 'not-allowed'};opacity:${ok ? 1 : .45};
       border:2px solid ${on ? color : 'var(--border)'};background:${on ? color : '#fff'};color:${on ? '#fff' : '#334155'}">${label}</button>`;
   };
@@ -20323,7 +20394,13 @@ function openClientMessage(clientId, channel) {
       style="padding:10px 14px;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:14px;background:#fff;${style || ''}"
       onmouseover="this.style.filter='brightness(.96)'" onmouseout="this.style.filter=''">${label}</div>`;
   showModal(`
-    <h2 class="modal-title">✉️ הודעה ל${escapeHtml(_payFirstName(c) || c.name || 'לקוח')}</h2>
+    <h2 class="modal-title">✉️ הודעה — ${escapeHtml(c.name || 'לקוח')}</h2>
+    <div class="form-group" style="margin-bottom:10px"><label style="font-size:13px;font-weight:700">אל</label>
+      <select style="width:100%;padding:8px;font-size:14px" onchange="_cmSetTo('${clientId}', this.value, '${channel}')">
+        ${rcpts.map(r => `<option value="${escapeAttr(r.key)}" ${r.key === R.key ? 'selected' : ''}>${escapeHtml(r.label)}${r.phone ? ' · ' + escapeHtml(r.phone) : ''}</option>`).join('')}
+      </select>
+      ${rcpts.length === 1 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px">אפשר להוסיף ערבים ואנשי קשר נוספים בעריכת הלקוח</div>' : ''}
+    </div>
     <div style="display:flex;gap:10px;margin-bottom:14px">
       ${chBtn('whatsapp', '💬 WhatsApp', hasPhone, '#22c55e')}
       ${chBtn('email', '📧 מייל', hasEmail, '#3b82f6')}
@@ -20347,13 +20424,15 @@ function updateFreeMsgTpl(field, val) { const t = freeMsgTpl(); t[field] = val; 
 function openFreeMessage(clientId, channel) {
   const c = state.clients.find(x => x.id === clientId); if (!c) return;
   const fm = freeMsgTpl();
-  const fill = s => String(s || '').replace(/\{ברכה\}/g, greetingByHour()).replace(/\{שם\}/g, _payFirstName(c));
+  const R = _rcpt(c);
+  const fill = s => String(s || '').replace(/\{ברכה\}/g, greetingByHour()).replace(/\{שם\}/g, R.name || _payFirstName(c));
   const start = fill(fm.opening) + '\n\n';
   const body = start + '\n\n' + fill(fm.closing);
-  const emails = _cmEmails(c);
+  const emails = R.emails;
   const isWa = channel !== 'email';
   showModal(`
     <h2 class="modal-title">✍️ הודעה חופשית · ${isWa ? '💬 WhatsApp' : '📧 מייל'}</h2>
+    <div style="font-size:13px;color:var(--muted);margin:-6px 0 10px">אל: <b>${escapeHtml(R.label)}</b></div>
     <div class="form-group"><label>נושא <span style="font-size:11px;color:var(--muted)">(${isWa ? 'יופיע מודגש בראש ההודעה' : 'שורת הנושא של המייל'} · אפשר להשאיר ריק)</span></label>
       <input id="fmSubject" style="width:100%" placeholder="לדוגמה: עדכון לגבי התיק" oninput="_fmPreview()"></div>
     ${!isWa && emails.length > 1 ? `<div class="form-group"><label>אל</label><select id="fmTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e)}">${escapeHtml(e)}</option>`).join('')}</select></div>`
@@ -20363,7 +20442,7 @@ function openFreeMessage(clientId, channel) {
     ${isWa ? `<div class="form-group" style="margin-bottom:0"><label style="font-size:12px">תצוגה מקדימה</label><div id="fmPreview" style="background:#dcf8c6;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.5;white-space:pre-wrap;word-wrap:break-word;min-height:60px"></div></div>` : ''}
     <div class="modal-actions">
       <button class="btn" style="background:${isWa ? '#22c55e' : '#3b82f6'}" onclick="sendFreeMessage('${clientId}','${isWa ? 'whatsapp' : 'email'}')">${isWa ? '💬 פתח WhatsApp' : '📧 פתח ב-Gmail'}</button>
-      <button class="btn secondary" onclick="openClientMessage('${clientId}','${isWa ? 'whatsapp' : 'email'}')">← חזרה</button>
+      <button class="btn secondary" onclick="openClientMessage('${clientId}','${isWa ? 'whatsapp' : 'email'}',true)">← חזרה</button>
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
     </div>
   `);
@@ -20384,9 +20463,8 @@ function sendFreeMessage(clientId, channel) {
   const subject = (document.getElementById('fmSubject')?.value || '').trim();
   const body = document.getElementById('fmBody')?.value || '';
   if (channel === 'whatsapp') {
-    let phone = (c.phone || '').replace(/[^0-9]/g, '');
+    const phone = _rcptPhoneIntl(c);
     if (!phone) { alert('אין מספר טלפון'); return; }
-    if (phone.startsWith('0')) phone = '972' + phone.slice(1);
     const text = _fmWaText();
     const a = document.createElement('a');
     a.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text); a.target = '_blank'; a.rel = 'noopener';
@@ -20404,6 +20482,7 @@ function sendFreeMessage(clientId, channel) {
 function _cmPick(clientId, channel, tid) {
   if (tid === '__pay') { openPaymentRequest(clientId, channel); return; }
   if (tid === '__free') { openFreeMessage(clientId, channel); return; }
+  // תבנית רגילה ל-WhatsApp/מייל: הדיאלוגים הקיימים, עם הנמען שנבחר
   if (channel === 'email') {
     openClientEmail(clientId);
     const s = document.getElementById('emailTemplate');
@@ -20417,11 +20496,11 @@ function _cmPick(clientId, channel, tid) {
 
 function openPaymentRequest(clientId, only) {
   const c = state.clients.find(x => x.id === clientId); if (!c) return;
-  const emails = [];
-  (c.borrowers || []).forEach(b => { if (b.email) emails.push({ label: (b.role || 'לווה') + ': ' + (b.name || ''), email: b.email }); });
-  if (c.email && !emails.some(e => e.email === c.email)) emails.push({ label: 'מייל ראשי', email: c.email });
+  const R = _rcpt(c);
+  const emails = R.emails.map(e => ({ label: R.name || '', email: e }));
   showModal(`
-    <h2 class="modal-title">💰 דרישת תשלום — ${escapeHtml(_payFirstName(c))}</h2>
+    <h2 class="modal-title">💰 דרישת תשלום — ${escapeHtml(R.name || _payFirstName(c))}</h2>
+    ${R.isClient ? '' : `<div style="font-size:13px;color:var(--muted);margin:-6px 0 10px">אל: <b>${escapeHtml(R.label)}</b></div>`}
     <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
       <div class="form-group" style="margin:0"><label>סכום לפני מע"מ (ש"ח)</label>
         <input id="payAmount" inputmode="decimal" placeholder="לדוגמה 5000" oninput="_payRefresh('${clientId}')" style="width:100%;font-size:18px;padding:8px;text-align:center"></div>
@@ -20434,12 +20513,12 @@ function openPaymentRequest(clientId, only) {
     ${emails.length > 1 && only !== 'whatsapp' ? `<div class="form-group"><label style="font-size:12px">מייל אל</label><select id="payEmailTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e.email)}">${escapeHtml(e.label)} · ${escapeHtml(e.email)}</option>`).join('')}</select></div>`
       : emails.length ? `<input type="hidden" id="payEmailTo" value="${escapeAttr(emails[0].email)}">` : ''}
     <div class="modal-actions">
-      ${c.phone && only !== 'email' ? `<button class="btn" style="background:#22c55e" onclick="sendPaymentRequest('${clientId}','whatsapp')">💬 שלח בוואטסאפ</button>` : ''}
+      ${R.phone && only !== 'email' ? `<button class="btn" style="background:#22c55e" onclick="sendPaymentRequest('${clientId}','whatsapp')">💬 שלח בוואטסאפ</button>` : ''}
       ${emails.length && only !== 'whatsapp' ? `<button class="btn" style="background:#3b82f6" onclick="sendPaymentRequest('${clientId}','email')">📧 פתח מייל ב-Gmail</button>` : ''}
-      ${only ? `<button class="btn secondary" onclick="openClientMessage('${clientId}','${only}')">← חזרה</button>` : ''}
+      ${only ? `<button class="btn secondary" onclick="openClientMessage('${clientId}','${only}',true)">← חזרה</button>` : ''}
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
     </div>
-    ${!c.phone && !emails.length ? '<div style="color:#b91c1c;font-size:13px">אין ללקוח טלפון או מייל — עדכן ב"ערוך".</div>' : ''}
+    ${!R.phone && !emails.length ? '<div style="color:#b91c1c;font-size:13px">אין לנמען טלפון או מייל — עדכן ב"ערוך".</div>' : ''}
   `);
   _payRefresh(clientId);
   setTimeout(() => { const a = document.getElementById('payAmount'); if (a) a.focus(); }, 50);
@@ -20451,12 +20530,11 @@ function sendPaymentRequest(clientId, channel) {
   const text = document.getElementById('payPreview').value;
   const pay = { amount: calc.amt, vatPercent: calc.pct, vat: calc.vat, total: calc.total };
   if (channel === 'whatsapp') {
-    let phone = (c.phone || '').replace(/[^0-9]/g, '');
-    if (phone.startsWith('0')) phone = '972' + phone.slice(1);
+    const phone = _rcptPhoneIntl(c);
     const a = document.createElement('a');
     a.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text); a.target = '_blank'; a.rel = 'noopener';
     document.body.appendChild(a); a.click(); a.remove();
-    logCommunication(clientId, 'whatsapp', { to: phone, body: text, messagePreview: text.slice(0, 200), paymentRequest: pay });
+    logCommunication(clientId, 'whatsapp', { to: phone, toName: _rcpt(c).isClient ? '' : _rcpt(c).name, body: text, messagePreview: text.slice(0, 200), paymentRequest: pay });
   } else {
     const to = document.getElementById('payEmailTo')?.value || '';
     const body = text.replace(/\*([^\*\n]+?)\*/g, '$1');
