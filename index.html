@@ -7110,7 +7110,7 @@ function taskItemHtml(c, t) {
       inlineExtra = `<div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border-inline-start:3px solid var(--accent);border-radius:6px">
         <div style="font-size:12px;font-weight:700;color:var(--accent)">💰 כמה אושר שווי ע"פ השמאי</div>
         ${c.appraiserValue
-          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span><button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
+          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span>${Number(c.appraiserRebuildValue) > 0 ? `<span style="font-size:13px;font-weight:700;color:#7c3aed">🏗️ ערך כינון: ${fmtMoney(c.appraiserRebuildValue)}</span>` : ''}<button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
           : `<button class="btn small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="margin-top:4px;padding:3px 10px;font-size:12px;background:var(--accent)">📝 הזן סכום</button>`
         }
       </div>`;
@@ -9368,6 +9368,11 @@ function openAppraiserValueDialog(clientId, taskId) {
       <input id="avAmount" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${preset || ''}">
       <div style="font-size:11px;color:var(--muted);margin-top:4px">מולא לפי מחיר החוזה. ערוך אם השמאי נתן ערך אחר, או שמור ישר.</div>
     </div>
+    <div class="form-group">
+      <label>ערך כינון (₪) <span style="font-weight:400;color:var(--muted)">— אופציונלי</span></label>
+      <input id="avRebuild" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${Number(c.appraiserRebuildValue) > 0 ? Number(c.appraiserRebuildValue) : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault();submitAppraiserValue('${clientId}','${taskId}');}">
+      <div style="font-size:11px;color:var(--muted);margin-top:4px">נשמר בנפרד משווי השמאי ולא משפיע על אחוז המימון.</div>
+    </div>
     <div class="modal-actions">
       <button class="btn" onclick="submitAppraiserValue('${clientId}','${taskId}')">שמור</button>
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
@@ -9397,6 +9402,8 @@ function submitAppraiserValue(clientId, taskId) {
   }
   c.appraiserValue = amount;
   c.appraiserValueAt = now();
+  const _rb = Number((document.getElementById('avRebuild') || {}).value) || 0;
+  if (_rb > 0) c.appraiserRebuildValue = _rb; else delete c.appraiserRebuildValue;
   t.status = 'done'; t.done = true; t.doneAt = now();
   t.history = t.history || []; t.history.push({ status: 'done', at: now() });
   save(); closeModal();
@@ -11891,6 +11898,7 @@ function openBankSubmission(cid) {
   deal.push(R('תת חלקה', c.propertyTatHelka || ''));
   deal.push(M('מחיר חוזה', c.propertyValue));
   deal.push(M('שווי שמאי', c.appraiserValue));
+  deal.push(M('ערך כינון', c.appraiserRebuildValue));
   deal.push(M('שווי הנכס לחישוב', ltvDenom(c)));
   deal.push(M('סכום הלוואה מבוקש', c.loanAmount));
   var fp = financingPct(c); deal.push(R('אחוז מימון', fp !== null && fp !== undefined ? fp + '%' : '', fp !== null && fp !== undefined ? fp : ''));
