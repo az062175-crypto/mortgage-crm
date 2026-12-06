@@ -6330,7 +6330,8 @@ function renderClientDetail() {
                 const idx = STAGES.findIndex(s => s.id === h.stage);
                 if (idx <= _maxIdx) return; // backward move or same stage — skip
                 _maxIdx = idx;
-                items.push({ at: h.enteredAt, kind: 'stage', label: '➡️ מעבר לשלב "' + (stageInfo(h.stage).label) + '"', color: stageInfo(h.stage).color });
+                if (h.hideInLog) return; // הוסתר ע"י המשתמש (הרשומה עצמה נשמרת — היא משמשת לחישוב ימים בשלב)
+                items.push({ at: h.enteredAt, kind: 'stage', label: '➡️ מעבר לשלב "' + (stageInfo(h.stage).label) + '"', color: stageInfo(h.stage).color, delKey: 's:' + h.stage + '|' + h.enteredAt });
               });
               (c.commLog || []).forEach(l => {
                 const meta = l.meta || {};
@@ -6348,17 +6349,19 @@ function renderClientDetail() {
                 } else {
                   title = icon + ' ' + kind;
                 }
-                items.push({ at: l.at, kind, label: title, color: kind === 'whatsapp' ? '#22c55e' : (kind === 'sign' ? (meta.signed ? '#16a34a' : '#be185d') : '#3b82f6'), meta, commId: kind === 'sign' ? null : l.id });
+                items.push({ at: l.at, kind, label: title, color: kind === 'whatsapp' ? '#22c55e' : (kind === 'sign' ? (meta.signed ? '#16a34a' : '#be185d') : '#3b82f6'), meta, commId: kind === 'sign' ? null : l.id, delKey: l.id ? 'c:' + l.id : null });
               });
               items.sort((a, b) => new Date(b.at) - new Date(a.at));
               if (!items.length) return '<li class="task-item"><div class="task-body"><div class="task-meta" style="color:var(--muted)">אין פעילות עדיין</div></div></li>';
               return items.map(it => {
-                const showBtn = it.commId ? `<button class="btn secondary small" onclick="openCommLogViewer('${c.id}','${it.commId}')" style="padding:2px 8px;font-size:11px;margin-inline-start:6px">👁 הצג</button>` : '';
+                const showBtn = (it.commId ? `<button class="btn secondary small" onclick="openCommLogViewer('${c.id}','${it.commId}')" style="padding:2px 8px;font-size:11px;margin-inline-start:6px">👁 הצג</button>` : '') +
+                  (it.delKey ? `<button class="btn secondary small" onclick="deleteActivityItem('${c.id}','${escapeAttr(it.delKey)}')" title="מחק מההיסטוריה" style="padding:2px 6px;font-size:11px;margin-inline-start:4px;color:#b91c1c">🗑</button>` : '');
+                const _btns = showBtn ? `<span style="display:flex;flex-shrink:0">${showBtn}</span>` : '';
                 return `<li class="task-item" style="border-inline-start:3px solid ${it.color||'#e5e7eb'}">
                   <div class="task-body">
                     <div class="task-title" style="white-space:pre-line;font-size:13px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
                       <span>${escapeHtml(it.label)}</span>
-                      ${showBtn}
+                      ${_btns}
                     </div>
                     <div class="task-meta">${fmtDate(it.at)}</div>
                   </div>
@@ -6370,6 +6373,23 @@ function renderClientDetail() {
       </div>
     </div>
   `;
+}
+
+// מחיקת רשומה מ"היסטוריית פעילות": הודעה/מייל נמחקים מהיומן; מעבר שלב רק מוסתר (נדרש לחישוב ימים בשלב)
+function deleteActivityItem(clientId, key) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  if (!confirm('למחוק את הרשומה מהיסטוריית הפעילות?')) return;
+  if (key.indexOf('c:') === 0) {
+    const id = key.slice(2);
+    c.commLog = (c.commLog || []).filter(l => l.id !== id);
+  } else if (key.indexOf('s:') === 0) {
+    const rest = key.slice(2), bar = rest.indexOf('|');
+    const stage = rest.slice(0, bar), at = rest.slice(bar + 1);
+    (c.stageHistory || []).forEach(h => { if (h.stage === stage && String(h.enteredAt) === at) h.hideInLog = true; });
+  }
+  c._updatedAt = new Date().toISOString();
+  save();
+  renderClientDetail();
 }
 
 var _detailViewStage = {}; // clientId -> stage whose tasks are shown in the client card (set when jumping to a task of another stage)
@@ -10477,34 +10497,89 @@ function dismissTaskAlertsFloat() {
   _setDismissedAlertsSig(_taskAlertsSignature(alerts));
   const el = document.getElementById('floatTaskAlerts');
   if (el) el.remove();
+  document.getElementById('floatTaskAlertsBtn')?.remove();
+}
+// במובייל ההתראות מתחילות ככפתור צף קטן (אפשר לגרור אותו לכל מקום); לחיצה פותחת, "—" ממזער חזרה, "×" סוגר.
+function _alertsIsMobile() { return window.innerWidth < 768; }
+function _alertsMinimized() {
+  let v = null; try { v = localStorage.getItem('alertsFloatMin'); } catch (e) {}
+  return v === null ? _alertsIsMobile() : v === '1';
+}
+function setTaskAlertsMin(min) {
+  try { localStorage.setItem('alertsFloatMin', min ? '1' : '0'); } catch (e) {}
+  refreshTaskAlertsFloat();
+}
+function _renderAlertsBubble(alerts) {
+  const size = 56, overdue = alerts.some(a => a.overdue);
+  const color = overdue ? '#ef4444' : '#f59e0b';
+  let b = document.getElementById('floatTaskAlertsBtn');
+  if (b) { // כבר קיים — רק לעדכן מספר וצבע, בלי להזיז
+    b.style.background = color;
+    const n = b.querySelector('.alertsBtnN'); if (n) n.textContent = alerts.length;
+    return;
+  }
+  let pos = null; try { pos = JSON.parse(localStorage.getItem('alertsBtnPos') || 'null'); } catch (e) {}
+  const clampX = x => Math.min(Math.max(0, x), window.innerWidth - size);
+  const clampY = y => Math.min(Math.max(0, y), window.innerHeight - size);
+  b = document.createElement('div');
+  b.id = 'floatTaskAlertsBtn';
+  b.title = 'התראות — לחיצה פותחת, גרירה מזיזה';
+  b.style.cssText = `position:fixed;left:${pos ? clampX(pos.x) : 16}px;top:${pos ? clampY(pos.y) : clampY(window.innerHeight - size - 90)}px;width:${size}px;height:${size}px;border-radius:50%;background:${color};color:#fff;font-size:24px;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,.3);z-index:99998;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none`;
+  b.innerHTML = '🔔<span class="alertsBtnN" style="position:absolute;top:-4px;right:-4px;background:#fff;color:#b91c1c;border:2px solid #b91c1c;border-radius:999px;min-width:22px;height:22px;line-height:18px;font-size:12px;font-weight:800;text-align:center;padding:0 3px">' + alerts.length + '</span>';
+  let sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false;
+  b.addEventListener('pointerdown', e => { down = true; moved = false; sx = e.clientX; sy = e.clientY; ox = b.offsetLeft; oy = b.offsetTop; try { b.setPointerCapture(e.pointerId); } catch (_) {} });
+  b.addEventListener('pointermove', e => {
+    if (!down) return;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (!moved && Math.hypot(dx, dy) < 6) return;
+    moved = true; b.style.cursor = 'grabbing';
+    b.style.left = clampX(ox + dx) + 'px'; b.style.top = clampY(oy + dy) + 'px';
+  });
+  b.addEventListener('pointerup', () => {
+    if (!down) return; down = false; b.style.cursor = 'grab';
+    if (moved) { try { localStorage.setItem('alertsBtnPos', JSON.stringify({ x: b.offsetLeft, y: b.offsetTop })); } catch (e) {} }
+    else setTaskAlertsMin(false);
+  });
+  b.addEventListener('pointercancel', () => { down = false; });
+  document.body.appendChild(b);
 }
 function refreshTaskAlertsFloat() {
   // Floating popup shows ONLY task alerts — overdue tasks and tasks due within the next few days.
   // ALL overdue tasks are included (no upper age cap), each in its own red row.
   const alerts = getUpcomingTaskAlerts(5).filter(a => a.dueSoon || a.overdue);
   const existing = document.getElementById('floatTaskAlerts');
-  if (alerts.length === 0) { if (existing) existing.remove(); _setDismissedAlertsSig(''); return; }
+  const bubble = document.getElementById('floatTaskAlertsBtn');
+  if (alerts.length === 0) { if (existing) existing.remove(); if (bubble) bubble.remove(); _setDismissedAlertsSig(''); return; }
   // If the user dismissed this exact alert set (same tasks, same days), stay hidden until it changes.
   const sig = _taskAlertsSignature(alerts);
   if (_getDismissedAlertsSig() === sig) {
     if (existing) existing.remove();
+    if (bubble) bubble.remove();
     return;
   }
   if (existing) existing.remove();
+  if (_alertsMinimized()) { _renderAlertsBubble(alerts); return; }
+  if (bubble) bubble.remove();
+  const mob = _alertsIsMobile();
   const div = document.createElement('div');
   div.id = 'floatTaskAlerts';
-  div.style.cssText = 'position:fixed;bottom:20px;left:20px;z-index:99998;background:#fee2e2;border:2px solid #ef4444;border-radius:12px;padding:0;width:340px;box-shadow:0 12px 32px rgba(15,23,42,0.25);font-family:inherit;direction:rtl;overflow:hidden';
+  div.style.cssText = 'position:fixed;z-index:99998;background:#fee2e2;border:2px solid #ef4444;border-radius:12px;padding:0;box-shadow:0 12px 32px rgba(15,23,42,0.25);font-family:inherit;direction:rtl;overflow:hidden;' +
+    (mob ? 'left:8px;right:8px;bottom:76px' : 'bottom:20px;left:20px;width:340px');
+  const hdrBtn = 'background:rgba(255,255,255,.18);border:none;color:white;cursor:pointer;font-size:18px;font-weight:700;width:32px;height:28px;border-radius:6px;line-height:1';
   div.innerHTML = `
     <div id="floatAlertsHeader" style="background:#ef4444;color:white;padding:8px 12px;cursor:move;display:flex;justify-content:space-between;align-items:center;user-select:none">
       <span style="font-weight:700;font-size:13px">🔔 התראות (${alerts.length})</span>
-      <button onclick="dismissTaskAlertsFloat()" title="סגור עד שתופיע התראה חדשה" style="background:transparent;border:none;color:white;cursor:pointer;font-size:18px;font-weight:700">×</button>
+      <span style="display:flex;gap:6px">
+        <button onclick="setTaskAlertsMin(true)" title="מזער לכפתור" style="${hdrBtn}">—</button>
+        <button onclick="dismissTaskAlertsFloat()" title="סגור עד שתופיע התראה חדשה" style="${hdrBtn}">×</button>
+      </span>
     </div>
-    <div style="padding:10px 12px;max-height:420px;overflow-y:auto">
+    <div style="padding:10px 12px;max-height:${mob ? '50vh' : '420px'};overflow-y:auto">
       ${alerts.map(a => {
         const badge = a.overdue ? `<span style="background:#b91c1c;color:#fff;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700">איחור ${-a.daysLeft} י'</span>` : `<span style="background:#f59e0b;color:#fff;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700">${a.daysLeft===0?'היום':a.daysLeft===1?'מחר':'בעוד '+a.daysLeft+' ימים'}</span>`;
         return `<div style="padding:6px 0;border-bottom:1px solid #fecaca;font-size:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="color:#7f1d1d;cursor:pointer" onclick="openClient('${a.client.id}');document.getElementById('floatTaskAlerts')?.remove()">${escapeHtml(a.client.name)}</strong>
+            <strong style="color:#7f1d1d;cursor:pointer" onclick="openClient('${a.client.id}');if(_alertsIsMobile())setTaskAlertsMin(true);else document.getElementById('floatTaskAlerts')?.remove()">${escapeHtml(a.client.name)}</strong>
             ${badge}
           </div>
           <div style="color:#7f1d1d;margin-top:2px">${escapeHtml(a.task.title)}${a.task.subTopic?' · '+escapeHtml(a.task.subTopic):''}</div>
@@ -10513,7 +10588,7 @@ function refreshTaskAlertsFloat() {
     </div>
   `;
   document.body.appendChild(div);
-  makeDraggable(div, div.querySelector('#floatAlertsHeader'));
+  if (!mob) makeDraggable(div, div.querySelector('#floatAlertsHeader'));
 }
 
 function setReqStatus(clientId, reqId, status) {
@@ -19925,6 +20000,8 @@ function formatMorningBriefingText(b) {
 }
 
 function openMorningBriefing(auto) {
+  // מסמנים "הוצג היום" כבר בפתיחה — אחרת רענון או סגירה בלי כפתור "סגור" הקפיצו אותו שוב
+  if (auto) { try { localStorage.setItem('mortgage_crm_lastBriefingDate', todayLocal()); } catch (e) {} }
   const b = buildMorningBriefing();
   const text = formatMorningBriefingText(b);
   const dayLabel = b.now.toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric', year: 'numeric' });
