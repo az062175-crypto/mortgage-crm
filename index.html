@@ -9830,7 +9830,7 @@ function renderSignatureMessage(scope) {
     return '• ' + t.title;
   }).join('\n') || '(אין)';
   const bankInfoClient = banker
-    ? `\nמקום: בנק ${banker.bank||''}${banker.branch?' · סניף '+banker.branch:''}\nבנקאי מטפל: ${banker.name||''}${banker.branchAddress?'\nכתובת: '+banker.branchAddress:''}`
+    ? `\nמקום: בנק ${banker.bank||''}${banker.branch?' · סניף '+banker.branch:''}\nבנקאי מטפל: ${banker.name||''}${bankerAddr(banker)?'\nכתובת: '+bankerAddr(banker):''}`
     : '';
   const header = `שלום ${clientName},\n\n${greeting}. אנחנו מזמנים אותך לפגישת חתימת המשכנתא.\nמועד: ${meetingLine}${bankInfoClient}\n`;
   const scopeTitle = scope === 'missing'
@@ -18322,6 +18322,15 @@ function buildStyledEmailHtml(bodyText, type) {
   return `<div dir="rtl" style="${BASE};max-width:640px;margin:0 auto;padding:20px 24px;line-height:1.6">${parts.join('')}</div>`;
 }
 
+// כתובת הסניף של הבנקאי: השדה "כתובת הסניף", ואם הוא ריק — שורת כתובת מתוך ההערות (למשל "רחוב הרב לנדאו 4 בני ברק")
+function bankerAddr(b) {
+  if (!b) return '';
+  if (b.branchAddress && String(b.branchAddress).trim()) return String(b.branchAddress).trim();
+  const lines = String(b.notes || '').split(/\n+/).map(s => s.trim()).filter(Boolean)
+    .filter(s => !/^סניף\s*[:：]?\s*\d*\s*$/.test(s) && !/^(טל|טלפון|נייד|פקס|מייל)\b/.test(s));
+  return lines.find(s => /(רחוב|רח'|שד'|שדרות|דרך|כיכר)/.test(s) || (/\d/.test(s) && /[א-ת]{2,}/.test(s) && !/^סניף/.test(s))) || '';
+}
+
 // Default greetings by hour — customizable in Settings → 👋 ברכות לפי שעה
 const DEFAULT_GREETINGS = [
   { untilHour: 12, text: 'בוקר טוב' },
@@ -19421,7 +19430,7 @@ function fillTemplate(text, client) {
   const bankerParts = banker ? [
     banker.bank ? 'בנק ' + banker.bank : '',
     banker.branch ? 'סניף ' + banker.branch : '',
-    banker.branchAddress || ''
+    bankerAddr(banker)
   ].filter(Boolean).join(' · ') : '';
   return (text||'')
     .replace(/\{name\}/g, c.name || '')
@@ -19433,7 +19442,7 @@ function fillTemplate(text, client) {
     .replace(/\{bankerName\}/g, banker ? (banker.name||'') : '')
     .replace(/\{bank\}/g, banker ? (banker.bank||'') : '')
     .replace(/\{branch\}/g, banker ? (banker.branch||'') : '')
-    .replace(/\{branchAddress\}/g, banker ? (banker.branchAddress||'') : '')
+    .replace(/\{branchAddress\}/g, banker ? bankerAddr(banker) : '')
     .replace(/\{bankerFullBranch\}/g, bankerParts)
     .replace(/\{purpose\}/g, (c.purposes && c.purposes.length) ? c.purposes.join(', ') : (c.purpose || ''));
 }
@@ -19551,7 +19560,7 @@ function replaceTemplateVars(text, c) {
     .replace(/\{bankerName\}/g, banker ? banker.name : '')
     .replace(/\{bank\}/g, banker ? (banker.bank || '') : '')
     .replace(/\{branch\}/g, banker ? (banker.branch || '') : '')
-    .replace(/\{branchAddress\}/g, banker ? (banker.branchAddress || '') : '')
+    .replace(/\{branchAddress\}/g, banker ? bankerAddr(banker) : '')
     .replace(/\{bankerFullBranch\}/g, banker ? [banker.bank, banker.branch].filter(Boolean).join(' · ') : '')
     .replace(/\{purpose\}/g, purposes);
 }
@@ -26612,7 +26621,7 @@ function openSigRequestDialog(cid) {
       '<div class="form-group"><label>שעה</label><input type="time" id="sgTime" value="' + escapeAttr(at.slice(11)) + '"></div>' +
     '</div>' +
     '<div class="form-group"><label>אימייל הלקוח</label><input type="email" id="sgEmail" dir="ltr" value="' + escapeAttr(email) + '"></div>' +
-    '<div class="form-group"><label>כתובת הבנק' + (banker ? ' (' + escapeHtml((banker.bank || '') + (banker.branch ? ' · סניף ' + banker.branch : '')) + ')' : '') + '</label><input type="text" id="sgAddr" value="' + escapeAttr(banker ? (banker.branchAddress || '') : '') + '" placeholder="' + (banker ? 'חסרה כתובת — אפשר למלא כאן, תישמר באיש הקשר של הבנקאי' : 'לא שובץ בנקאי לתיק') + '"></div>' +
+    '<div class="form-group"><label>כתובת הבנק' + (banker ? ' (' + escapeHtml((banker.bank || '') + (banker.branch ? ' · סניף ' + banker.branch : '')) + ')' : '') + '</label><input type="text" id="sgAddr" value="' + escapeAttr(banker ? bankerAddr(banker) : '') + '" placeholder="' + (banker ? 'חסרה כתובת — אפשר למלא כאן, תישמר באיש הקשר של הבנקאי' : 'לא שובץ בנקאי לתיק') + '"></div>' +
     '<div style="margin-bottom:10px"><button class="btn small" style="background:#fef3c7;color:#78350f" onclick="sigBankerMail(\'' + cid + '\')">📧 מייל לבנקאי — לבדוק איתו את הזמן</button></div>' +
     '<div class="modal-actions">' +
       '<button class="btn" style="background:#16a34a" onclick="sigApprove(\'' + cid + '\')">✅ הבנקאי אישר — שלח ללקוח במייל</button>' +
