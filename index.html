@@ -19311,9 +19311,10 @@ function _docsStatusText(c) {
   const got = reqs.filter(r => r.status === 'provided');
   const missing = reqs.filter(r => r.status === 'pending');
   const parts = [];
-  if (got.length) parts.push(`▬▬▬ ✅ התקבלו (${got.length}) ▬▬▬\n` + got.map(r => '✅  ' + r.name).join('\n'));
+  // ✓ (U+2713) ולא ✅: האימוג'י ✅ הגיע לוואטסאפ כ-"�". סימני טקסט פשוטים (✓ ☐) עוברים תקין.
+  if (got.length) parts.push(`▬▬▬ ✓ התקבלו (${got.length}) ▬▬▬\n` + got.map(r => '✓  ' + r.name).join('\n'));
   if (missing.length) parts.push(`▬▬▬ ☐ מסמכים חסרים (${missing.length}) ▬▬▬\n` + missing.map(r => '☐  ' + r.name).join('\n'));
-  if (!missing.length && got.length) parts.push('🎉 כל המסמכים התקבלו');
+  if (!missing.length && got.length) parts.push('✓ כל המסמכים התקבלו');
   return parts.length ? parts.join('\n\n') : '(אין מסמכים ברשימה)';
 }
 
