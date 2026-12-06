@@ -10137,7 +10137,7 @@ function renderSignatureMessage(scope) {
     : scope === 'done'
       ? 'להלן המסמכים שהתקבלו:'
       : 'להלן המסמכים הנדרשים לפני החתימה:';
-  const idReminder = '\nחשוב: נא להצטייד בת"ז + ספח מקוריים.\n';
+  const idReminder = '\n*חשוב: נא להצטייד בת״ז + ספח מקוריים*\n'; // מודגש בוואטסאפ; במייל — שורה מודגשת
   const closing = scope === 'missing'
     ? '\nאבקש להשלים בהקדם.' + idReminder + '\nתודה.\nיצחק'
     : scope === 'done'
