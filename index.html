@@ -5998,9 +5998,7 @@ function renderClientDetail() {
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn secondary small" onclick="openWhatsAppDialog('${c.id}')" title="שלח הודעת WhatsApp">💬 WhatsApp</button>
-            <button class="btn secondary small" onclick="openClientEmail('${c.id}')" title="שלח מייל ללקוח">📧 מייל</button>
-            <button class="btn secondary small" onclick="openPaymentRequest('${c.id}')" title="דרישת תשלום שכ״ט — סכום + מע״מ אוטומטי" style="background:#fef9c3;border-color:#eab308;color:#713f12">💰 דרישת תשלום</button>
+            <button class="btn secondary small" onclick="openClientMessage('${c.id}')" title="שליחת הודעה ללקוח — WhatsApp או מייל, כולל דרישת תשלום" style="background:#dcfce7;border-color:#22c55e;color:#14532d">✉️ הודעה ללקוח</button>
             <button class="btn secondary small" onclick="openMissingFieldsPopup('${c.id}')" title="הצג את כל השדות שעדיין לא מולאו — מילוי מהיר בלי לפתוח עריכה" style="background:#fef3c7;border-color:#fbbf24;color:#78350f">❓ מה חסר?${(() => { const n = getMissingClientFields(c).length; return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
             <button class="btn secondary small" onclick="openOpenItemsPopup('${c.id}')" title="הצג את כל המשימות והמסמכים הפתוחים בתיק" style="background:#dbeafe;border-color:#3b82f6;color:#1e40af">📋 מה פתוח?${(() => { const n = getOpenItemsCount(c); return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
             <button class="btn secondary small" onclick="refreshClientTasks('${c.id}')" title="רענן משימות אוטומטיות לפי סוג עסקה + רישום נוכחי (לא מוחק משימות שסימנת ✓ או שהוספת ידנית)">🔄 רענן משימות</button>
@@ -20204,7 +20202,58 @@ function _payRefresh(clientId) {
   const pv = document.getElementById('payPreview');
   if (pv) pv.value = _payText(c, false);
 }
-function openPaymentRequest(clientId) {
+// ========== ✉️ הודעה ללקוח — כפתור אחד: בוחרים ערוץ ואז הודעה ==========
+function _cmEmails(c) {
+  const out = [];
+  (c.borrowers || []).forEach(b => { if (b.email) out.push(b.email); });
+  if (c.email) out.push(c.email);
+  return out;
+}
+function openClientMessage(clientId, channel) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const hasPhone = !!(c.phone || '').replace(/[^0-9]/g, '');
+  const hasEmail = _cmEmails(c).length > 0;
+  if (!channel) channel = hasPhone ? 'whatsapp' : (hasEmail ? 'email' : 'whatsapp');
+  _unifyClientTemplates();
+  const templates = state.settings.whatsappTemplates || [];
+  const chBtn = (ch, label, ok, color) => {
+    const on = channel === ch;
+    return `<button type="button" ${ok ? `onclick="openClientMessage('${clientId}','${ch}')"` : 'disabled title="אין פרטים ללקוח — עדכן ב&quot;ערוך&quot;"'}
+      style="flex:1;padding:12px;font-size:16px;font-weight:700;border-radius:10px;cursor:${ok ? 'pointer' : 'not-allowed'};opacity:${ok ? 1 : .45};
+      border:2px solid ${on ? color : 'var(--border)'};background:${on ? color : '#fff'};color:${on ? '#fff' : '#334155'}">${label}</button>`;
+  };
+  const row = (tid, label, style) => `<div onclick="_cmPick('${clientId}','${channel}','${tid}')"
+      style="padding:10px 14px;border:1px solid var(--border);border-radius:8px;cursor:pointer;font-size:14px;background:#fff;${style || ''}"
+      onmouseover="this.style.filter='brightness(.96)'" onmouseout="this.style.filter=''">${label}</div>`;
+  showModal(`
+    <h2 class="modal-title">✉️ הודעה ל${escapeHtml(_payFirstName(c) || c.name || 'לקוח')}</h2>
+    <div style="display:flex;gap:10px;margin-bottom:14px">
+      ${chBtn('whatsapp', '💬 WhatsApp', hasPhone, '#22c55e')}
+      ${chBtn('email', '📧 מייל', hasEmail, '#3b82f6')}
+    </div>
+    <div style="font-size:13px;font-weight:700;color:#475569;margin-bottom:6px">איזו הודעה?</div>
+    <div style="display:flex;flex-direction:column;gap:6px;max-height:55vh;overflow-y:auto">
+      ${row('__pay', '💰 <b>דרישת תשלום</b> <span style="color:#a16207;font-size:12px">— מקלידים סכום, המע"מ מחושב לבד</span>', 'background:#fef9c3;border-color:#eab308')}
+      ${templates.map(t => row(escapeAttr(t.id), escapeHtml(t.title || 'תבנית'))).join('')}
+      ${row('', '✍️ הודעה חופשית (בלי תבנית)', 'color:#64748b')}
+    </div>
+    <div class="modal-actions"><button class="btn secondary" onclick="closeModal()">סגור</button></div>
+  `);
+}
+function _cmPick(clientId, channel, tid) {
+  if (tid === '__pay') { openPaymentRequest(clientId, channel); return; }
+  if (channel === 'email') {
+    openClientEmail(clientId);
+    const s = document.getElementById('emailTemplate');
+    if (tid && s) { s.value = tid; applyEmailTemplate(clientId); }
+  } else {
+    openWhatsAppDialog(clientId);
+    const s = document.getElementById('waTemplate');
+    if (tid && s) { s.value = tid; applyWhatsAppTemplate(clientId); }
+  }
+}
+
+function openPaymentRequest(clientId, only) {
   const c = state.clients.find(x => x.id === clientId); if (!c) return;
   const emails = [];
   (c.borrowers || []).forEach(b => { if (b.email) emails.push({ label: (b.role || 'לווה') + ': ' + (b.name || ''), email: b.email }); });
@@ -20220,11 +20269,12 @@ function openPaymentRequest(clientId) {
     <div id="paySummary" style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin:10px 0;font-size:14px"></div>
     <div class="form-group"><label style="font-size:12px">תצוגה מקדימה (אפשר לתקן לפני שליחה)</label>
       <textarea id="payPreview" style="width:100%;min-height:260px;font-family:inherit;padding:10px;border:1px solid var(--border);border-radius:8px"></textarea></div>
-    ${emails.length > 1 ? `<div class="form-group"><label style="font-size:12px">מייל אל</label><select id="payEmailTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e.email)}">${escapeHtml(e.label)} · ${escapeHtml(e.email)}</option>`).join('')}</select></div>`
+    ${emails.length > 1 && only !== 'whatsapp' ? `<div class="form-group"><label style="font-size:12px">מייל אל</label><select id="payEmailTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e.email)}">${escapeHtml(e.label)} · ${escapeHtml(e.email)}</option>`).join('')}</select></div>`
       : emails.length ? `<input type="hidden" id="payEmailTo" value="${escapeAttr(emails[0].email)}">` : ''}
     <div class="modal-actions">
-      ${c.phone ? `<button class="btn" style="background:#22c55e" onclick="sendPaymentRequest('${clientId}','whatsapp')">💬 שלח בוואטסאפ</button>` : ''}
-      ${emails.length ? `<button class="btn" style="background:#3b82f6" onclick="sendPaymentRequest('${clientId}','email')">📧 פתח מייל ב-Gmail</button>` : ''}
+      ${c.phone && only !== 'email' ? `<button class="btn" style="background:#22c55e" onclick="sendPaymentRequest('${clientId}','whatsapp')">💬 שלח בוואטסאפ</button>` : ''}
+      ${emails.length && only !== 'whatsapp' ? `<button class="btn" style="background:#3b82f6" onclick="sendPaymentRequest('${clientId}','email')">📧 פתח מייל ב-Gmail</button>` : ''}
+      ${only ? `<button class="btn secondary" onclick="openClientMessage('${clientId}','${only}')">← חזרה</button>` : ''}
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
     </div>
     ${!c.phone && !emails.length ? '<div style="color:#b91c1c;font-size:13px">אין ללקוח טלפון או מייל — עדכן ב"ערוך".</div>' : ''}
