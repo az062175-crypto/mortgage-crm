@@ -5963,6 +5963,7 @@ function renderClientDetail() {
           <div class="badges">
             <span class="badge">${escapeHtml(c.purpose||'לא הוגדר')}</span>
             <span class="badge">${escapeHtml(c.employmentType)}</span>
+            ${(() => { const lc = c.loanComposition || {}; const planned = Object.keys(lc.tracks || {}).length, appr = lc.approved && Object.keys(lc.approved.tracks || {}).length; const diff = planned && appr && _lcCompare(lc.tracks, lc.approved.tracks).length; return `<span class="badge" onclick="openLoanCompositionDialog('${c.id}')" title="הרכב הלוואה: לפי השיחה + אישור עקרוני (סריקה)" style="cursor:pointer;background:${diff ? '#fee2e2' : (appr ? '#dcfce7' : '#e0e7ff')};color:${diff ? '#991b1b' : (appr ? '#166534' : '#3730a3')};font-weight:700">🧮 הרכב הלוואה${diff ? ' ⚠️ הבדלים באישור' : (appr ? ' · ✓ אישור' : (planned ? ' · ✓' : ''))}</span>`; })()}
             ${banker ? `<span class="badge" style="background:#dcfce7;color:#166534">🏦 ${escapeHtml(banker.name)}${banker.bank?' · '+escapeHtml(banker.bank):''}</span>` : ''}
             ${(() => { const b2 = c.bankerId2 ? state.settings.bankers.find(b => b.id === c.bankerId2) : null; return b2 ? `<span class="badge" style="background:#fef9c3;color:#854d0e" title="בנקאי שני במקביל">🏦 ${escapeHtml(b2.name)}${b2.bank?' · '+escapeHtml(b2.bank):''}</span>` : ''; })()}
             <label class="badge" style="cursor:pointer;background:${c.requiresAppraisal?'#ccfbf1':'#f1f5f9'};color:${c.requiresAppraisal?'#0f766e':'var(--muted)'}">
@@ -8705,14 +8706,14 @@ function _apFillFromPages(pages, scanned, say) {
     if (t.months) b.months = Math.max(b.months, t.months); else b.noMonths = true;
     b.names.push(t.name); if (t.derived) b.derived = true;
   });
-  document.querySelectorAll('#loanTable tr[data-track]').forEach(tr => {
+  document.querySelectorAll('#apTable tr[data-track]').forEach(tr => {
     const id = tr.dataset.track, b = by[id];
-    const a = tr.querySelector('.lc-amt'), y = tr.querySelector('.lc-yrs'), rt = tr.querySelector('.lc-rate');
+    const a = tr.querySelector('.ap-amt'), y = tr.querySelector('.ap-yrs'), rt = tr.querySelector('.ap-rate');
     a.value = b ? Math.round(b.amount).toLocaleString('en-US') : '';
     y.value = b && b.months ? +(b.months / 12).toFixed(2) : '';
     rt.value = b && b.rateAmt ? +(b.rateW / b.rateAmt).toFixed(3) : '';
   });
-  recalcLoan();
+  recalcApproved();
   const lbl = id => (LOAN_TRACKS.find(x => x.id === id) || {}).label || id;
   const lines = Object.keys(by).map(id => {
     const b = by[id], miss = [];
@@ -8771,62 +8772,74 @@ function calcMonthlyPayment(P, annualRatePct, years) {
   return P * r * Math.pow(1+r, n) / (Math.pow(1+r, n) - 1);
 }
 
+// חלון הרכב הלוואה: למעלה — ההרכב לפי השיחה עם הלקוח; למטה — האישור העקרוני בפועל (טעינה מקובץ / ידני) + השוואה
+function _lcTrackRows(prefix, tracks, onInput) {
+  return LOAN_TRACKS.map(tr => {
+    const d = (tracks || {})[tr.id] || {};
+    const keyAttr = prefix === 'lc' ? ` onkeydown="lcHandleAmtKey(event, '${tr.id}')"` : '';
+    return `<tr data-track="${tr.id}" style="border-top:1px solid var(--border)">
+      <td style="padding:6px 8px;font-weight:700;color:${tr.color}">${tr.label}</td>
+      <td><input type="text" inputmode="numeric" class="${prefix}-amt" data-t="${tr.id}" value="${d.amount ? Number(d.amount).toLocaleString('en-US') : ''}" style="width:120px;padding:6px;border:1px solid var(--border);border-radius:6px;text-align:left;direction:ltr" oninput="lcFormatAmt(this);${onInput}"${keyAttr}></td>
+      <td><input type="number" class="${prefix}-yrs" data-t="${tr.id}" value="${d.years||''}" style="width:60px;padding:6px;border:1px solid var(--border);border-radius:6px" oninput="${onInput}"></td>
+      <td><input type="number" step="0.001" class="${prefix}-rate" data-t="${tr.id}" value="${d.rate||''}" style="width:76px;padding:6px;border:1px solid var(--border);border-radius:6px" oninput="${onInput}"></td>
+      <td style="text-align:center;font-weight:700" class="${prefix}-monthly" data-t="${tr.id}">—</td>
+    </tr>`;
+  }).join('');
+}
+function _lcTableHead(bg) {
+  return `<thead><tr style="background:${bg}"><th style="padding:7px;text-align:right">מסלול</th><th style="padding:7px">סכום (₪)</th><th style="padding:7px">שנים</th><th style="padding:7px">ריבית %</th><th style="padding:7px">החזר חודשי</th></tr></thead>`;
+}
 function openLoanCompositionDialog(clientId, taskId) {
   const c = state.clients.find(x => x.id === clientId);
+  if (!c) return;
   if (!c.loanComposition) c.loanComposition = { tracks: {} };
-  const comp = c.loanComposition;
+  const comp = c.loanComposition, ap = comp.approved || {};
   document.getElementById('modalContent').style.maxWidth = '900px';
   showModal(`
     <h2 class="modal-title">🧮 הרכב הלוואה — ${escapeHtml(c.name)}</h2>
-    <div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:14px;font-size:13px">
+    <div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px">
       סכום משכנתא מבוקש: <strong>${fmtMoney(c.loanAmount)}</strong>
       <span style="margin-inline-start:14px;color:#64748b">· שליש: <strong style="color:#0f172a">${fmtMoney(Math.round((Number(c.loanAmount)||0)/3))}</strong></span>
     </div>
-    <div style="display:flex;align-items:center;gap:10px;margin:-4px 0 10px">
-      <label class="btn secondary small" style="cursor:pointer;margin:0">📄 טען מאישור עקרוני (PDF / תמונה)<input type="file" accept="application/pdf,.pdf,image/*" style="display:none" onchange="lcImportApproval(this)"></label>
-      <span style="font-size:12px;color:var(--muted)">ממלא רק את הסל המוצע · הקובץ לא נשמר</span>
+
+    <div style="border:2px solid #c7d2fe;border-radius:10px;padding:10px 12px;margin-bottom:14px">
+      <div style="font-weight:800;color:#3730a3;margin-bottom:6px">🗣️ הרכב לפי השיחה עם הלקוח</div>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        ${_lcTableHead('#eef2ff')}
+        <tbody id="loanTable">${_lcTrackRows('lc', comp.tracks, 'recalcLoan()')}</tbody>
+        <tfoot>
+          <tr style="background:#eef2ff;font-weight:800;border-top:2px solid var(--accent)">
+            <td style="padding:8px;text-align:right">סה"כ</td><td id="sumAmt" style="text-align:center">—</td><td></td><td></td>
+            <td id="sumMonthly" style="text-align:center;color:var(--accent);font-size:15px">—</td>
+          </tr>
+          <tr><td colspan="5" style="padding:6px;font-size:12px;color:var(--muted);text-align:center"><span id="sumWarning"></span></td></tr>
+        </tfoot>
+      </table>
     </div>
-    <div id="lcImportNote" style="display:none;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px;line-height:1.6"></div>
-    <table style="width:100%;border-collapse:collapse;font-size:13px">
-      <thead>
-        <tr style="background:#f8fafc">
-          <th style="padding:8px;text-align:right">מסלול</th>
-          <th style="padding:8px">סכום (₪)</th>
-          <th style="padding:8px">שנים</th>
-          <th style="padding:8px">ריבית %</th>
-          <th style="padding:8px;background:#eef2ff">החזר חודשי</th>
-        </tr>
-      </thead>
-      <tbody id="loanTable">
-        ${LOAN_TRACKS.map(tr => {
-          const d = comp.tracks[tr.id] || {};
-          return `<tr data-track="${tr.id}" style="border-top:1px solid var(--border)">
-            <td style="padding:8px;font-weight:700;color:${tr.color}">${tr.label}</td>
-            <td><input type="text" inputmode="numeric" class="lc-amt" data-t="${tr.id}" value="${d.amount ? Number(d.amount).toLocaleString('en-US') : ''}" style="width:120px;padding:6px;border:1px solid var(--border);border-radius:6px;text-align:left;direction:ltr" oninput="lcFormatAmt(this);recalcLoan()" onkeydown="lcHandleAmtKey(event, '${tr.id}')"></td>
-            <td><input type="number" class="lc-yrs" data-t="${tr.id}" value="${d.years||''}" style="width:60px;padding:6px;border:1px solid var(--border);border-radius:6px" oninput="recalcLoan()"></td>
-            <td><input type="number" step="0.01" class="lc-rate" data-t="${tr.id}" value="${d.rate||''}" style="width:70px;padding:6px;border:1px solid var(--border);border-radius:6px" oninput="recalcLoan()"></td>
-            <td style="text-align:center;font-weight:700" class="lc-monthly" data-t="${tr.id}">—</td>
-          </tr>`;
-        }).join('')}
-      </tbody>
-      <tfoot>
-        <tr style="background:#eef2ff;font-weight:800;border-top:2px solid var(--accent)">
-          <td style="padding:10px;text-align:right">סה"כ</td>
-          <td id="sumAmt" style="text-align:center">—</td>
-          <td></td>
-          <td></td>
-          <td id="sumMonthly" style="text-align:center;color:var(--accent);font-size:15px">—</td>
-        </tr>
-        <tr>
-          <td colspan="5" style="padding:8px;font-size:12px;color:var(--muted);text-align:center">
-            <span id="sumWarning"></span>
-          </td>
-        </tr>
-      </tfoot>
-    </table>
+
+    <div style="border:2px solid #86efac;border-radius:10px;padding:10px 12px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <div style="font-weight:800;color:#166534">🏦 אישור עקרוני מהבנק${ap.at ? ' <span style="font-weight:400;font-size:12px;color:var(--muted)">· עודכן ' + new Date(ap.at).toLocaleDateString('he-IL') + '</span>' : ''}</div>
+        <label class="btn secondary small" style="cursor:pointer;margin:0">📄 סרוק / טען אישור עקרוני (PDF / תמונה)<input type="file" accept="application/pdf,.pdf,image/*" style="display:none" onchange="lcImportApproval(this)"></label>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">ממלא רק את הסל המוצע · הקובץ עצמו לא נשמר · אפשר גם להקליד ידנית</div>
+      <div id="lcImportNote" style="display:none;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:13px;line-height:1.6"></div>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        ${_lcTableHead('#f0fdf4')}
+        <tbody id="apTable">${_lcTrackRows('ap', ap.tracks, 'recalcApproved()')}</tbody>
+        <tfoot>
+          <tr style="background:#f0fdf4;font-weight:800;border-top:2px solid #22c55e">
+            <td style="padding:8px;text-align:right">סה"כ</td><td id="apSumAmt" style="text-align:center">—</td><td></td><td></td>
+            <td id="apSumMonthly" style="text-align:center;color:#166534;font-size:15px">—</td>
+          </tr>
+        </tfoot>
+      </table>
+      <div id="apDiff" style="display:none;margin-top:8px;border-radius:8px;padding:8px 12px;font-size:13px;line-height:1.7"></div>
+    </div>
+
     <div class="modal-actions">
       <button class="btn" onclick="saveLoanComposition('${clientId}')">שמור</button>
-      <button class="btn secondary" onclick="closeModal()">ביטול</button>
+      <button class="btn secondary" onclick="closeModal()">סגור</button>
     </div>
   `);
   setTimeout(() => {
@@ -8834,6 +8847,61 @@ function openLoanCompositionDialog(clientId, taskId) {
     const first = document.querySelector('.lc-amt[data-t="prime"]');
     if (first) first.focus();
   }, 50);
+}
+// קריאת טבלה (lc = לפי שיחה, ap = אישור עקרוני)
+function _lcReadTracks(prefix) {
+  const out = {};
+  LOAN_TRACKS.forEach(tr => {
+    const g = k => document.querySelector(`.${prefix}-${k}[data-t="${tr.id}"]`);
+    if (!g('amt')) return;
+    const amt = _lcParseAmt(g('amt').value), yrs = Number(g('yrs').value) || 0, rate = Number(g('rate').value) || 0;
+    if (amt || yrs || rate) out[tr.id] = { amount: amt, years: yrs, rate: rate };
+  });
+  return out;
+}
+// השוואה: מה שסוכם מול האישור — סכומים, ריבית ותקופה. מתריע, לא חוסם.
+function _lcCompare(plan, appr) {
+  const diffs = [];
+  const lbl = id => (LOAN_TRACKS.find(x => x.id === id) || {}).label || id;
+  const ids = LOAN_TRACKS.map(t => t.id).filter(id => plan[id] || appr[id]);
+  ids.forEach(id => {
+    const p = plan[id], a = appr[id];
+    if (p && p.amount && !a) { diffs.push('<b>' + lbl(id) + '</b>: סוכם ' + fmtMoney(p.amount) + ' — לא מופיע באישור'); return; }
+    if (a && a.amount && !p) { diffs.push('<b>' + lbl(id) + '</b>: באישור ' + fmtMoney(a.amount) + ' — לא סוכם עם הלקוח'); return; }
+    if (!p || !a) return;
+    const parts = [];
+    if (p.amount && a.amount && Math.abs(p.amount - a.amount) >= 1) parts.push('סכום ' + fmtMoney(p.amount) + ' ← ' + fmtMoney(a.amount) + ' (' + (a.amount > p.amount ? '+' : '−') + fmtMoney(Math.abs(a.amount - p.amount)) + ')');
+    if (p.rate && a.rate && Math.abs(p.rate - a.rate) >= 0.005) parts.push('ריבית ' + p.rate + '% ← ' + a.rate + '% (' + (a.rate > p.rate ? '+' : '−') + Math.abs(a.rate - p.rate).toFixed(3).replace(/\.?0+$/, '') + '%)');
+    if (p.years && a.years && Math.abs(p.years - a.years) >= 0.05) parts.push('תקופה ' + p.years + ' ← ' + a.years + ' שנים');
+    if (parts.length) diffs.push('<b>' + lbl(id) + '</b>: ' + parts.join(' · '));
+  });
+  const sum = o => Object.values(o).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const ps = sum(plan), as = sum(appr);
+  if (ps && as && Math.abs(ps - as) >= 1) diffs.unshift('<b>סה"כ</b>: סוכם ' + fmtMoney(ps) + ' ← באישור ' + fmtMoney(as));
+  return diffs;
+}
+function recalcApproved() {
+  let sumAmt = 0, sumMonthly = 0;
+  LOAN_TRACKS.forEach(tr => {
+    const g = k => document.querySelector(`.ap-${k}[data-t="${tr.id}"]`);
+    if (!g('amt')) return;
+    const amt = _lcParseAmt(g('amt').value), yrs = Number(g('yrs').value) || 0, rate = Number(g('rate').value) || 0;
+    const monthly = calcMonthlyPayment(amt, rate, yrs);
+    g('monthly').textContent = amt > 0 && yrs > 0 ? fmtMoney(Math.round(monthly)) : '—';
+    sumAmt += amt; sumMonthly += monthly;
+  });
+  const sa = document.getElementById('apSumAmt'), sm = document.getElementById('apSumMonthly');
+  if (sa) sa.textContent = sumAmt ? fmtMoney(Math.round(sumAmt)) : '—';
+  if (sm) sm.textContent = sumMonthly ? fmtMoney(Math.round(sumMonthly)) : '—';
+  const box = document.getElementById('apDiff'); if (!box) return;
+  const plan = _lcReadTracks('lc'), appr = _lcReadTracks('ap');
+  if (!Object.keys(appr).length || !Object.keys(plan).length) { box.style.display = 'none'; return; }
+  const diffs = _lcCompare(plan, appr);
+  box.style.display = '';
+  if (!diffs.length) { box.style.background = '#f0fdf4'; box.style.border = '1px solid #86efac'; box.innerHTML = '✓ האישור תואם למה שסוכם עם הלקוח'; return; }
+  box.style.background = '#fef2f2'; box.style.border = '1px solid #fca5a5';
+  box.innerHTML = '<div style="font-weight:800;color:#b91c1c">⚠️ יש הבדלים בין מה שסוכם לבין האישור העקרוני:</div>' + diffs.map(d => '• ' + d).join('<br>') +
+    '<div style="font-size:12px;color:var(--muted);margin-top:4px">אפשר לשמור ולסגור כרגיל — זו רק התראה.</div>';
 }
 
 function _lcParseAmt(v){ return Number(String(v||'').replace(/[^\d.]/g,'')) || 0; }
@@ -8902,6 +8970,7 @@ function recalcLoan() {
       else warn.innerHTML = `<span style="color:var(--danger)">חריגה של ${fmtMoney(-diff)} מהסכום המבוקש (${fmtMoney(target)})</span>`;
     } else warn.innerHTML = '';
   }
+  if (typeof recalcApproved === 'function') recalcApproved();
 }
 
 function renderLoanCompositionSummary(c) {
@@ -8943,14 +9012,12 @@ function renderLoanCompositionSummary(c) {
 
 function saveLoanComposition(clientId) {
   const c = state.clients.find(x => x.id === clientId);
-  const tracks = {};
-  LOAN_TRACKS.forEach(tr => {
-    const amt = _lcParseAmt(document.querySelector(`.lc-amt[data-t="${tr.id}"]`).value);
-    const yrs = Number(document.querySelector(`.lc-yrs[data-t="${tr.id}"]`).value) || 0;
-    const rate = Number(document.querySelector(`.lc-rate[data-t="${tr.id}"]`).value) || 0;
-    if (amt || yrs || rate) tracks[tr.id] = { amount: amt, years: yrs, rate: rate };
-  });
+  const tracks = _lcReadTracks('lc');
+  const apTracks = _lcReadTracks('ap');
+  const prevAp = (c.loanComposition && c.loanComposition.approved) || {};
+  const apChanged = JSON.stringify(apTracks) !== JSON.stringify(prevAp.tracks || {});
   c.loanComposition = { tracks };
+  if (Object.keys(apTracks).length) c.loanComposition.approved = { tracks: apTracks, at: apChanged ? now() : (prevAp.at || now()) };
   save(); closeModal(); renderClientDetail();
 }
 
