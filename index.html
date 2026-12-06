@@ -10106,7 +10106,23 @@ function renderSignatureMessage(scope) {
   else if (scope === 'done') filtered = sigTasks.filter(t => (t.status || 'active') === 'done');
   // ערבים תומכים (ברירת מחדל כשיש ערבים): הקמת הרשאה נדרשת מהלווים וגם מהערבים
   const _supGuar = (c.guarantors || []).length > 0 && c.supportingGuarantors !== false;
-  const _sigTitle = t => (_supGuar && /הקמת הרשאה/.test(t.title || '') && !/ערבים/.test(t.title || '')) ? t.title + ' לווים + ערבים' : t.title;
+  // ביטוח חיים: (בנק · סכום לכל מסלול + שנים) לפי האישור העקרוני, ואם אין — לפי ההרכב שסוכם
+  const _lc = c.loanComposition || {};
+  const _lcTr = (_lc.approved && Object.keys(_lc.approved.tracks || {}).length) ? _lc.approved.tracks : (_lc.tracks || {});
+  const _lifeParts = [];
+  if (banker && banker.bank) _lifeParts.push('בנק ' + banker.bank);
+  LOAN_TRACKS.forEach(tr => { const d = _lcTr[tr.id]; if (d && Number(d.amount) > 0) _lifeParts.push(Number(d.amount).toLocaleString('en-US') + ' ₪' + (Number(d.years) > 0 ? ' ל-' + (+Number(d.years).toFixed(1)) + ' שנים' : '')); });
+  // ביטוח מבנה: כתובת, גוש/חלקה/תת חלקה וערך כינון — רק מה שרשום בתיק
+  const _addr = [[c.propertyAddress, c.propertyBuilding ? 'בניין ' + c.propertyBuilding : '', c.propertyApartment ? 'דירה ' + c.propertyApartment : ''].filter(Boolean).join(' '), c.propertyCity].filter(Boolean).join(', ');
+  const _parcel = [c.propertyGush ? 'גוש ' + c.propertyGush : '', c.propertyHelka ? 'חלקה ' + c.propertyHelka : '', c.propertyTatHelka ? 'תת חלקה ' + c.propertyTatHelka : ''].filter(Boolean).join(' ');
+  const _bldParts = [_addr ? 'כתובת: ' + _addr : '', _parcel, Number(c.appraiserRebuildValue) > 0 ? 'ערך כינון: ' + Number(c.appraiserRebuildValue).toLocaleString('en-US') + ' ₪' : ''].filter(Boolean);
+  const _sigTitle = t => {
+    const title = t.title || '';
+    if (_supGuar && /הקמת הרשאה/.test(title) && !/ערבים/.test(title)) return title + ' לווים + ערבים';
+    if (/^ביטוח חיים/.test(title) && _lifeParts.length && !/\(/.test(title)) return title + ' (' + _lifeParts.join(' · ') + ')';
+    if (/^ביטוח מבנה/.test(title) && _bldParts.length && !/\(/.test(title)) return title + ' (' + _bldParts.join(' · ') + ')';
+    return title;
+  };
   const list = filtered.map(t => {
     const isDone = (t.status || 'active') === 'done';
     if (scope === 'all') return (isDone ? '☑' : '☐') + ' ' + _sigTitle(t);
