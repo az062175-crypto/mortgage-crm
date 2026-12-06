@@ -7373,17 +7373,17 @@ function _buildMortgageSignSubject(c) {
 function sendMortgageSignMessage(clientId, channel) {
   const c = state.clients.find(x => x.id === clientId);
   if (!c) return;
-  const msg = _buildMortgageSignMessage(c);
+  const msg = _rcptSwapName(c, _buildMortgageSignMessage(c));
   const subject = _buildMortgageSignSubject(c);
   if (channel === 'whatsapp') {
-    const phone = (c.phone || '').replace(/\D/g, '').replace(/^0/, '972');
+    const phone = (_rP(c, c.phone) || '').replace(/\D/g, '').replace(/^0/, '972');
     if (!phone) { alert('אין טלפון ללקוח'); return; }
     window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(msg), '_blank');
     logCommunication(clientId, 'whatsapp', { to: phone, body: msg, messagePreview: msg.slice(0, 200), context: 'mortgage-sign' });
     return;
   }
   // channel === 'email' — simple dialog: client email only, subject + body preloaded.
-  const to = (c.email || '').trim();
+  const to = (_rE(c, c.email) || '').trim();
   const safeMsg = escapeHtml(msg);
   const safeTo = escapeAttr(to);
   const safeSubj = escapeAttr(subject);
@@ -9837,7 +9837,7 @@ function renderSignatureMessage(scope) {
   const bankInfoClient = banker
     ? `\nמקום: בנק ${banker.bank||''}${banker.branch?' · סניף '+banker.branch:''}\nבנקאי מטפל: ${banker.name||''}${bankerAddr(banker)?'\nכתובת: '+bankerAddr(banker):''}`
     : '';
-  const header = `שלום ${clientName},\n\n${greeting}. אנחנו מזמנים אותך לפגישת חתימת המשכנתא.\nמועד: ${meetingLine}${bankInfoClient}\n`;
+  const header = `שלום ${_rFirst(c, clientName)},\n\n${greeting}. אנחנו מזמנים אותך לפגישת חתימת המשכנתא.\nמועד: ${meetingLine}${bankInfoClient}\n`;
   const scopeTitle = scope === 'missing'
     ? 'להלן המסמכים שטרם התקבלו:'
     : scope === 'done'
@@ -9876,7 +9876,7 @@ async function sendSignatureMessage(clientId, recipient, channel) {
   };
   if (channel === 'whatsapp') {
     let phone = '';
-    if (recipient === 'client') phone = (c.phone||'').replace(/\D/g,'');
+    if (recipient === 'client') phone = (_rP(c, c.phone)||'').replace(/\D/g,'');
     else {
       const banker = c.bankerId ? state.settings.bankers.find(b => b.id === c.bankerId) : null;
       phone = banker ? (banker.phone||'').replace(/\D/g,'') : '';
@@ -9892,7 +9892,7 @@ async function sendSignatureMessage(clientId, recipient, channel) {
   let toEmail = '';
   if (recipient === 'client') {
     const firstBorrower = (c.borrowers || [])[0] || {};
-    toEmail = firstBorrower.email || c.email || '';
+    toEmail = _rE(c, firstBorrower.email || c.email || '');
   } else {
     const banker = c.bankerId ? state.settings.bankers.find(b => b.id === c.bankerId) : null;
     toEmail = banker ? (banker.email||'') : '';
@@ -11111,17 +11111,18 @@ function sendMissingDocsRequest(clientId, isFollowUp) {
   if (guarantorDocs.length) sections.push(formatGuarantorSection(guarantorDocs));
   const missingText = sections.join('\n\n');
   const greeting = (function(){ const h = new Date().getHours(); return h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : 'ערב טוב'; })();
-  const nameForBody = ((c.borrowers||[])[0]?.name) || c.name || '';
+  const nameForBody = _rFirst(c, ((c.borrowers||[])[0]?.name) || c.name || '');
   let subject, body;
   {
     const _m = fillEmailTpl(isFollowUp ? 'missingDocsFollowUp' : 'missingDocs', { greeting: greeting, name: nameForBody, missingList: missingText }, {});
     subject = _m.subject;
     body = _m.body;
   }
-  const emails = [];
+  let emails = [];
   (c.borrowers||[]).forEach(b => { if (b.email) emails.push(b.email); });
   if (c.email && !emails.includes(c.email)) emails.push(c.email);
-  if (!emails.length) { alert('אין מייל שמור ללקוח. עדכן ב"ערוך".'); return; }
+  if (!_rcpt(c).isClient) emails = _rcpt(c).emails.slice();
+  if (!emails.length) { alert('אין מייל שמור לנמען. עדכן ב"ערוך".'); return; }
   const to = emails[0];
   const url = 'https://mail.google.com/mail/?authuser=a035591712@gmail.com&view=cm&fs=1&to=' + encodeURIComponent(to) + '&su=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
   // Timestamp the send so the 24h nag can fire
@@ -11168,7 +11169,7 @@ function sendMissingDocsWhatsApp(clientId, isFollowUp) {
   }
   const missingText = sections.join('\n\n');
   const greeting = (function(){ const h = new Date().getHours(); return h < 12 ? 'בוקר טוב' : h < 17 ? 'צהריים טובים' : 'ערב טוב'; })();
-  const nameForBody = ((c.borrowers||[])[0]?.name) || c.name || '';
+  const nameForBody = _rFirst(c, ((c.borrowers||[])[0]?.name) || c.name || '');
   let body;
   if (isFollowUp) {
     body = `${greeting} ${nameForBody},\n\nזוהי תזכורת ידידותית — טרם התקבלו המסמכים הבאים לתיק המשכנתא:\n\n${missingText}\n\nאשמח לקבל בהקדם כדי שנוכל להמשיך בטיפול.\n\nתודה,\nיצחק`;
@@ -11178,8 +11179,8 @@ function sendMissingDocsWhatsApp(clientId, isFollowUp) {
   // Determine phone — first borrower's, then client's
   let phone = '';
   const firstBorrower = ((c.borrowers||[])[0]) || {};
-  phone = (firstBorrower.phone || c.phone || '').replace(/\D/g,'');
-  if (!phone) { alert('אין טלפון שמור ללקוח. עדכן ב"ערוך".'); return; }
+  phone = (_rP(c, firstBorrower.phone || c.phone || '')).replace(/\D/g,'');
+  if (!phone) { alert('אין טלפון שמור לנמען. עדכן ב"ערוך".'); return; }
   if (phone.startsWith('0')) phone = '972' + phone.slice(1);
   const url = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(body);
   // Timestamp so the 24h nag can fire
@@ -18517,7 +18518,7 @@ function _buildStageMissBody(clientId, stageLabel) {
   const c = state.clients.find(x => x.id === clientId);
   const items = _collectStageMissItems();
   const greet = _greetingByHour();
-  const firstName = getPersonFirstName((c.borrowers || [])[0]);
+  const firstName = _rFirst(c, getPersonFirstName((c.borrowers || [])[0]));
   return fillEmailTpl('stageMissing', { greeting: greet, firstName: firstName || '', items: items.map(it => '• ' + it).join('\n') }, {}).body;
 }
 
@@ -20361,6 +20362,69 @@ function _cmRecipients(c) {
     out.push({ key: 'x' + x.id, label: '👥 ' + (x.name || 'איש קשר') + (x.relation ? ' (' + x.relation + ')' : ''), name: x.name || '', phone: x.phone || '', emails: x.email ? [x.email] : [] });
   });
   return out;
+}
+// ---- נמען בכל מקום: לפני שליחה ללקוח שואלים למי (רק כשיש ערב/לווה נוסף/איש קשר) ----
+function _rP(c, fallback) { const R = _rcpt(c); return R.isClient ? (fallback || '') : (R.phone || ''); }
+function _rE(c, fallback) { const R = _rcpt(c); return R.isClient ? (fallback || '') : (R.emails[0] || ''); }
+function _rFirst(c, fallback) { const R = _rcpt(c); return R.isClient ? fallback : (R.name || fallback); }
+function _rcptSwapName(c, text) {
+  const R = _rcpt(c); if (R.isClient || !R.name || !text) return text;
+  const b = (c.borrowers || [])[0] || {};
+  const cands = [b.name, c.name, b.firstName, _payFirstName(c), String(b.name || c.name || '').trim().split(/\s+/)[0]]
+    .filter(Boolean).sort((x, y) => y.length - x.length);
+  for (const n of cands) { const i = text.indexOf(n); if (i >= 0) return text.slice(0, i) + R.name + text.slice(i + n.length); }
+  return text;
+}
+function _rcptApplyToModal(c) {
+  const R = _rcpt(c); if (R.isClient) return;
+  const mc = document.getElementById('modalContent');
+  if (!mc || !document.getElementById('modalBackdrop').classList.contains('open')) return;
+  const b = (c.borrowers || [])[0] || {};
+  const cPhones = [c.phone, b.phone].filter(Boolean).map(p => String(p).replace(/\D/g, ''));
+  const cEmails = [c.email].concat((c.borrowers || []).map(x => x && x.email)).filter(Boolean).map(e => String(e).toLowerCase());
+  mc.querySelectorAll('textarea').forEach(t => { t.value = _rcptSwapName(c, t.value); t.dispatchEvent(new Event('input')); });
+  mc.querySelectorAll('input').forEach(i => {
+    const v = (i.value || '').trim(); if (!v) return;
+    if (cEmails.includes(v.toLowerCase())) i.value = R.emails[0] || '';
+    else if (cPhones.includes(v.replace(/\D/g, ''))) i.value = R.phone || '';
+  });
+  if (!mc.querySelector('.rcptBanner')) {
+    const d = document.createElement('div'); d.className = 'rcptBanner';
+    d.style.cssText = 'background:#fef9c3;border:1px solid #eab308;border-radius:8px;padding:6px 10px;font-size:13px;margin-bottom:8px';
+    d.innerHTML = 'נשלח אל: <b>' + escapeHtml(R.label) + '</b>';
+    const h = mc.querySelector('.modal-title'); if (h) h.after(d); else mc.prepend(d);
+  }
+}
+function _rcptGate(clientId, proceed) {
+  const c = state.clients.find(x => x.id === clientId);
+  if (!c || CM_TO[clientId]) return proceed();
+  const list = _cmRecipients(c);
+  if (list.length < 2) return proceed();
+  window._rcptProceed = proceed;
+  document.getElementById('rcptChooser')?.remove();
+  const ov = document.createElement('div'); ov.id = 'rcptChooser';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:200000;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;direction:rtl';
+  ov.innerHTML = '<div style="background:#fff;border-radius:14px;padding:16px;width:min(92vw,420px);box-shadow:0 20px 50px rgba(0,0,0,.3)">' +
+    '<div style="font-weight:800;font-size:16px;margin-bottom:10px">למי לשלוח?</div>' +
+    list.map(r => '<button type="button" onclick="_rcptChoose(\'' + clientId + '\',\'' + escapeAttr(r.key) + '\')" style="display:block;width:100%;text-align:right;padding:10px 12px;margin-bottom:6px;border:1px solid var(--border);border-radius:8px;background:' + (r.isClient ? '#f0fdf4' : '#fff') + ';cursor:pointer;font-size:14px">' + escapeHtml(r.label) + (r.phone ? ' <span style="color:#64748b;font-size:12px">· ' + escapeHtml(r.phone) + '</span>' : '') + '</button>').join('') +
+    '<button type="button" onclick="document.getElementById(\'rcptChooser\').remove()" style="margin-top:4px;padding:6px 14px;border:1px solid var(--border);border-radius:8px;background:#fff;cursor:pointer">ביטול</button></div>';
+  document.body.appendChild(ov);
+}
+function _rcptChoose(clientId, key) {
+  document.getElementById('rcptChooser')?.remove();
+  CM_TO[clientId] = key;
+  const c = state.clients.find(x => x.id === clientId);
+  const mc = document.getElementById('modalContent');
+  const mark = document.createElement('i'); mark.className = 'rcptOldMark'; mark.style.display = 'none';
+  if (mc) mc.appendChild(mark);
+  const fn = window._rcptProceed; window._rcptProceed = null;
+  const after = () => {
+    const newDialog = mc && !mc.querySelector('.rcptOldMark') && document.getElementById('modalBackdrop').classList.contains('open');
+    mark.remove();
+    if (newDialog) _rcptApplyToModal(c); else CM_TO = {};
+  };
+  let r; try { r = fn && fn(); } catch (e) { after(); throw e; }
+  if (r && typeof r.then === 'function') r.then(after, after); else after();
 }
 function _rcptNameFor(c) { try { const R = _rcpt(c); return R.isClient ? (c.name || '') : (R.name || c.name || ''); } catch (e) { return c.name || ''; } }
 function _rcpt(c) {
@@ -25664,8 +25728,8 @@ function portalCopy() {
 }
 function portalWhatsapp(cid) {
   var c = state.clients.find(function (x) { return x.id === cid; });
-  var phone = String(c.phone || '').replace(/\D/g, '').replace(/^0/, '972');
-  var msg = 'שלום ' + (String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0]) + ',\nבקישור הזה אפשר לראות באיזה שלב התיק שלך נמצא ואילו מסמכים עוד חסרים:\n' + portalLink(c) + '\nיצחק';
+  var phone = String(_rP(c, c.phone) || '').replace(/\D/g, '').replace(/^0/, '972');
+  var msg = 'שלום ' + _rFirst(c, String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0]) + ',\nבקישור הזה אפשר לראות באיזה שלב התיק שלך נמצא ואילו מסמכים עוד חסרים:\n' + portalLink(c) + '\nיצחק';
   window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(msg), '_blank');
 }
 async function portalReset(cid) {
@@ -26178,17 +26242,17 @@ async function signCopyLink(id) {
 }
 function signWhatsapp(id, title) {
   var c = signClient(); if (!c) return;
-  var phone = String(c.phone || ((c.borrowers || [])[0] || {}).phone || '').replace(/\D/g, '');
+  var phone = String(_rP(c, c.phone || ((c.borrowers || [])[0] || {}).phone || '')).replace(/\D/g, '');
   if (phone.startsWith('0')) phone = '972' + phone.slice(1);
-  var first = String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0];
+  var first = _rFirst(c, String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0]);
   var msg = 'שלום ' + first + ',\nמצורף קישור לחתימה על מסמך' + (title ? ' "' + title + '"' : '') + ':\n' + signLink(c, id) + '\nיצחק';
   window.open('https://wa.me/' + phone + '?text=' + encodeURIComponent(msg), '_blank');
 }
 function signEmail(id, title) {
   var c = signClient() || state.clients.find(function (k) { return k.id === SIGNX.cid; }); if (!c) return;
-  var to = c.email || ((c.borrowers || []).find(function (b) { return b.email; }) || {}).email || '';
+  var to = _rE(c, c.email || ((c.borrowers || []).find(function (b) { return b.email; }) || {}).email || '');
   var h = new Date().getHours(), g = h < 12 ? 'בוקר טוב' : (h < 18 ? 'צהריים טובים' : 'ערב טוב');
-  var first = String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0];
+  var first = _rFirst(c, String(((c.borrowers || [])[0] || {}).name || c.name || '').trim().split(/\s+/)[0]);
   var _sm = fillEmailTpl('signRequest', { greeting: g, firstName: first, title: title || '', link: signLink(c, id) }, {});
   window.open('https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(to) + '&su=' + encodeURIComponent(_sm.subject) + '&body=' + encodeURIComponent(_sm.body), '_blank');
 }
@@ -26788,6 +26852,31 @@ async function sigDecline(cid) {
       setTimeout(function () { var c = state.clients.find(function (x) { return x.id === id; }); if (c && c.sigReq) { openClient(id); setTimeout(function () { openSigRequestDialog(id); }, 400); } }, 600);
     }
   }, 500);
+})();
+
+// ===== נמען בכל מקום: עטיפת כל פעולות השליחה ללקוח בשאלה "למי לשלוח?" =====
+(function () {
+  const wrap = (name, idOf, cond) => {
+    const orig = window[name]; if (typeof orig !== 'function') return;
+    window[name] = function (...a) {
+      let id = null; try { id = idOf(a); } catch (e) {}
+      if (!id || (cond && !cond(a))) return orig.apply(this, a);
+      const self = this;
+      return _rcptGate(id, () => orig.apply(self, a));
+    };
+  };
+  wrap('openSignatureMessageDialog', a => a[0], a => a[1] === 'client');
+  wrap('sendMortgageSignMessage', a => a[0]);
+  wrap('openZechiaInstructionsDialog', a => a[0]);
+  wrap('openExecutionClientSummary', a => a[0]);
+  wrap('openStageMissingEmail', a => a[0]);
+  wrap('sendMissingDocsRequest', a => a[0]);
+  wrap('sendMissingDocsWhatsApp', a => a[0]);
+  wrap('portalWhatsapp', a => a[0]);
+  wrap('signWhatsapp', a => (signClient() || {}).id);
+  wrap('signEmail', a => (signClient() || {}).id || (typeof SIGNX !== 'undefined' ? SIGNX.cid : null));
+  wrap('openWhatsAppDialog', a => a[0]);
+  wrap('openClientEmail', a => a[0]);
 })();
 </script>
 </body>
