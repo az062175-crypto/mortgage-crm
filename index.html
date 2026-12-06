@@ -7110,7 +7110,7 @@ function taskItemHtml(c, t) {
       inlineExtra = `<div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border-inline-start:3px solid var(--accent);border-radius:6px">
         <div style="font-size:12px;font-weight:700;color:var(--accent)">💰 כמה אושר שווי ע"פ השמאי</div>
         ${c.appraiserValue
-          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span>${Number(c.appraiserRebuildValue) > 0 ? `<span style="font-size:13px;font-weight:700;color:#7c3aed">🏗️ ערך כינון: ${fmtMoney(c.appraiserRebuildValue)}</span>` : ''}<button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
+          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span><button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
           : `<button class="btn small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="margin-top:4px;padding:3px 10px;font-size:12px;background:var(--accent)">📝 הזן סכום</button>`
         }
       </div>`;
@@ -8549,12 +8549,129 @@ function saveGoals(clientId) {
 }
 
 const LOAN_TRACKS = [
-  { id: 'kalatz', label: 'קל"צ (קבועה צמודה)', color: '#8b5cf6' },
+  { id: 'kalatz', label: 'קל"צ (קבועה לא צמודה)', color: '#8b5cf6' },
   { id: 'prime', label: 'פריים', color: '#0ea5e9' },
-  { id: 'malatz', label: 'מל"צ (משתנה צמודה)', color: '#f59e0b' },
-  { id: 'katz', label: 'ק"צ (קבועה לא צמודה)', color: '#22c55e' },
-  { id: 'matz', label: 'מ"צ (משתנה לא צמודה)', color: '#ec4899' },
+  { id: 'malatz', label: 'מל"צ (משתנה לא צמודה)', color: '#f59e0b' },
+  { id: 'katz', label: 'ק"צ (קבועה צמודה)', color: '#22c55e' },
+  { id: 'matz', label: 'מ"צ (משתנה צמודה)', color: '#ec4899' },
 ];
+
+// ===== קריאת "סל מוצע" מאישור עקרוני (פורמט אחיד של בנק ישראל) =====
+// pages: [{ items: [{x, y, s}] }]  →  { page, tracks: [{name, type, amount, months, rate}], notes: [] }
+function apParseApproval(pages) {
+  const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const pageText = p => p.items.map(i => i.s).join(' ');
+  // 1. העמוד של הסל המוצע: יש בו "מוצע" ו"שם ההלוואה", ואין בו "סל אחיד" (עמוד ההשוואה)
+  let pi = pages.findIndex(p => { const t = pageText(p); return /מוצע/.test(t) && /שם ההלוואה/.test(t) && !/סל אחיד/.test(t); });
+  if (pi < 0) { // גיבוי: הטבלה הרביעית עם "שם ההלוואה" (אחרי 3 סלים אחידים)
+    const withTable = pages.map((p, i) => /שם ההלוואה/.test(pageText(p)) && !/סל אחיד/.test(pageText(p)) ? i : -1).filter(i => i >= 0);
+    pi = withTable.length >= 4 ? withTable[3] : -1;
+  }
+  if (pi < 0) return { error: 'לא נמצא "סל מוצע" במסמך' };
+  const items = pages[pi].items.map(i => ({ x: i.x, y: i.y, s: norm(i.s) })).filter(i => i.s);
+  const rowOf = re => items.find(i => re.test(i.s));
+  const near = (y, tol) => items.filter(i => Math.abs(i.y - y) <= tol);
+  const num = s => { const m = String(s).replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : NaN; };
+
+  const nameLbl = rowOf(/שם ההלוואה/), amtLbl = rowOf(/סכום ההלוואה/), perLbl = rowOf(/תקופת ההלוואה/), rateLbl = rowOf(/שיעור הריבית/);
+  if (!nameLbl || !amtLbl) return { error: 'לא נמצאה טבלת המסלולים בעמוד הסל המוצע' };
+  const labelX = Math.min(nameLbl.x, amtLbl.x) - 5; // עמודת התוויות מימין — הערכים משמאלה
+
+  // 2. עמודות לפי שורת הסכומים
+  let amts = near(amtLbl.y, 7).filter(i => i.x < labelX && /^[\d,]+(\.\d+)?$/.test(i.s.replace(/₪/g, '').trim()))
+    .map(i => ({ x: i.x, v: num(i.s) })).filter(a => a.v >= 1000).sort((a, b) => b.x - a.x);
+  if (amts.length >= 2) { // עמודת סה"כ = האחרונה משמאל, כשהיא שווה לסכום השאר
+    const last = amts[amts.length - 1], rest = amts.slice(0, -1).reduce((s, a) => s + a.v, 0);
+    if (Math.abs(last.v - rest) < 2) amts = amts.slice(0, -1);
+  }
+  if (!amts.length) return { error: 'לא נמצאו סכומים בסל המוצע' };
+  const cols = amts.map(a => ({ x: a.x, amount: a.v, name: [], months: null, rate: null }));
+  const colFor = (x, maxDist) => {
+    let best = null, d = Infinity;
+    cols.forEach(c => { const dd = Math.abs(c.x - x); if (dd < d) { d = dd; best = c; } });
+    return d <= (maxDist || 60) ? best : null;
+  };
+
+  // 3. תקופה (חודשים) וריבית לפי הקרבה לעמודה
+  if (perLbl) near(perLbl.y, 7).filter(i => i.x < labelX).forEach(i => {
+    const v = num(i.s); if (!(v >= 12 && v <= 480)) return;
+    const c = colFor(i.x, 50); if (c && c.months == null) c.months = v;
+  });
+  if (rateLbl) near(rateLbl.y, 7).filter(i => i.x < labelX).forEach(i => {
+    if (/[+F]|ע/.test(i.s)) return; // מנגנון (F+1.50 / 0.60+ע) — לא שיעור
+    const v = num(i.s); if (!(v > 0 && v < 20)) return;
+    const c = colFor(i.x, 50); if (c && c.rate == null) c.rate = v;
+  });
+
+  // 4. שמות המסלולים: הטקסט בין שורת "שם ההלוואה" לשורת הסכום
+  const top = nameLbl.y + 14, bottom = amtLbl.y + 7;
+  items.filter(i => i.y <= top && i.y > bottom && i.x < labelX && !/^\d+$/.test(i.s) && !/שם ההלוואה|סכום ההלוואה|^\)?₪\)?$|\(ש"ח\)|\)ש"ח\(|^מסלול(\s*\d+)?$|^סה"כ$/.test(i.s))
+    .sort((a, b) => b.y - a.y || b.x - a.x)
+    .forEach(i => { const c = colFor(i.x, 90); if (c) c.name.push(i.s); });
+
+  const classify = name => {
+    if (/פריים/.test(name)) return 'prime';
+    const fixed = /קבוע/.test(name), variable = /משתנ/.test(name);
+    const indexed = /צמוד/.test(name) && !/לא\s*צמוד/.test(name);
+    if (fixed && !variable) return indexed ? 'katz' : 'kalatz';
+    if (variable) return indexed ? 'matz' : 'malatz';
+    return null;
+  };
+  const tracks = cols.map(c => {
+    const name = c.name.join(' ');
+    return { name, type: classify(name), amount: c.amount, months: c.months, rate: c.rate };
+  });
+  return { page: pi + 1, tracks };
+}
+
+// טעינת אישור עקרוני (PDF) לחלון הרכב ההלוואה — ממלא רק את הסל המוצע. הקובץ לא נשמר.
+async function _apLoadPdfJs() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'; s.onload = res; s.onerror = () => rej(new Error('טעינת קורא ה-PDF נכשלה')); document.head.appendChild(s); });
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  return window.pdfjsLib;
+}
+async function lcImportApproval(input) {
+  const file = input.files && input.files[0]; input.value = '';
+  const note = document.getElementById('lcImportNote');
+  const say = (html, bad) => { if (note) { note.style.display = ''; note.style.background = bad ? '#fef2f2' : '#f0fdf4'; note.style.borderColor = bad ? '#fca5a5' : '#86efac'; note.innerHTML = html; } };
+  if (!file) return;
+  say('⏳ קורא את האישור העקרוני…');
+  try {
+    const pdfjs = await _apLoadPdfJs();
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages = [];
+    for (let p = 1; p <= doc.numPages; p++) {
+      const tc = await (await doc.getPage(p)).getTextContent();
+      pages.push({ items: tc.items.filter(i => i.str && i.str.trim()).map(i => ({ x: Math.round(i.transform[4]), y: Math.round(i.transform[5]), s: i.str })) });
+    }
+    if (!pages.some(p => p.items.length > 20)) { say('⚠️ לא נמצא טקסט בקובץ — כנראה סריקה (תמונה). צריך את קובץ ה-PDF המקורי מהבנק.', true); return; }
+    const r = apParseApproval(pages);
+    if (r.error) { say('⚠️ ' + escapeHtml(r.error) + '. אפשר למלא ידנית.', true); return; }
+    // איחוד מסלולים מאותו סוג (למשל זכאות + קבועה צמודה)
+    const by = {}, unknown = [];
+    r.tracks.forEach(t => {
+      if (!t.type) { unknown.push(t); return; }
+      const b = by[t.type] || (by[t.type] = { amount: 0, rateW: 0, months: 0, names: [] });
+      b.amount += t.amount; b.rateW += (t.rate || 0) * t.amount; b.months = Math.max(b.months, t.months || 0); b.names.push(t.name);
+    });
+    document.querySelectorAll('#loanTable tr[data-track]').forEach(tr => {
+      const id = tr.dataset.track, b = by[id];
+      const a = tr.querySelector('.lc-amt'), y = tr.querySelector('.lc-yrs'), rt = tr.querySelector('.lc-rate');
+      a.value = b ? Math.round(b.amount).toLocaleString('en-US') : '';
+      y.value = b && b.months ? +(b.months / 12).toFixed(2) : '';
+      rt.value = b && b.amount ? +(b.rateW / b.amount).toFixed(2) : '';
+    });
+    recalcLoan();
+    const lbl = id => (LOAN_TRACKS.find(x => x.id === id) || {}).label || id;
+    const lines = Object.keys(by).map(id => '• <b>' + escapeHtml(lbl(id)) + '</b>: ' + Math.round(by[id].amount).toLocaleString('en-US') + ' ₪' +
+      (by[id].names.length > 1 ? ' <span style="color:#92400e">(אוחדו ' + by[id].names.length + ' מסלולים: ' + escapeHtml(by[id].names.join(' + ')) + ')</span>' : ''));
+    const warn = unknown.length ? '<div style="color:#b91c1c;margin-top:4px">⚠️ מסלול שלא זוהה ולא מולא: ' + unknown.map(u => escapeHtml(u.name || '?') + ' — ' + Math.round(u.amount).toLocaleString('en-US') + ' ₪').join(', ') + '</div>' : '';
+    say('✓ נטען הסל המוצע (עמוד ' + r.page + ' בקובץ). בדוק ולחץ "שמור":<br>' + lines.join('<br>') + warn);
+  } catch (e) {
+    say('⚠️ לא הצלחתי לקרוא את הקובץ: ' + escapeHtml(e && e.message || String(e)), true);
+  }
+}
 
 function calcMonthlyPayment(P, annualRatePct, years) {
   P = Number(P) || 0; annualRatePct = Number(annualRatePct) || 0; years = Number(years) || 0;
@@ -8576,6 +8693,11 @@ function openLoanCompositionDialog(clientId, taskId) {
       סכום משכנתא מבוקש: <strong>${fmtMoney(c.loanAmount)}</strong>
       <span style="margin-inline-start:14px;color:#64748b">· שליש: <strong style="color:#0f172a">${fmtMoney(Math.round((Number(c.loanAmount)||0)/3))}</strong></span>
     </div>
+    <div style="display:flex;align-items:center;gap:10px;margin:-4px 0 10px">
+      <label class="btn secondary small" style="cursor:pointer;margin:0">📄 טען מאישור עקרוני (PDF)<input type="file" accept="application/pdf,.pdf" style="display:none" onchange="lcImportApproval(this)"></label>
+      <span style="font-size:12px;color:var(--muted)">ממלא רק את הסל המוצע · הקובץ לא נשמר</span>
+    </div>
+    <div id="lcImportNote" style="display:none;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px;line-height:1.6"></div>
     <table style="width:100%;border-collapse:collapse;font-size:13px">
       <thead>
         <tr style="background:#f8fafc">
@@ -9246,11 +9368,6 @@ function openAppraiserValueDialog(clientId, taskId) {
       <input id="avAmount" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${preset || ''}">
       <div style="font-size:11px;color:var(--muted);margin-top:4px">מולא לפי מחיר החוזה. ערוך אם השמאי נתן ערך אחר, או שמור ישר.</div>
     </div>
-    <div class="form-group">
-      <label>ערך כינון (₪) <span style="font-weight:400;color:var(--muted)">— אופציונלי</span></label>
-      <input id="avRebuild" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${Number(c.appraiserRebuildValue) > 0 ? Number(c.appraiserRebuildValue) : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault();submitAppraiserValue('${clientId}','${taskId}');}">
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">נשמר בנפרד משווי השמאי ולא משפיע על אחוז המימון.</div>
-    </div>
     <div class="modal-actions">
       <button class="btn" onclick="submitAppraiserValue('${clientId}','${taskId}')">שמור</button>
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
@@ -9280,8 +9397,6 @@ function submitAppraiserValue(clientId, taskId) {
   }
   c.appraiserValue = amount;
   c.appraiserValueAt = now();
-  const _rb = Number((document.getElementById('avRebuild') || {}).value) || 0;
-  if (_rb > 0) c.appraiserRebuildValue = _rb; else delete c.appraiserRebuildValue;
   t.status = 'done'; t.done = true; t.doneAt = now();
   t.history = t.history || []; t.history.push({ status: 'done', at: now() });
   save(); closeModal();
@@ -11776,7 +11891,6 @@ function openBankSubmission(cid) {
   deal.push(R('תת חלקה', c.propertyTatHelka || ''));
   deal.push(M('מחיר חוזה', c.propertyValue));
   deal.push(M('שווי שמאי', c.appraiserValue));
-  deal.push(M('ערך כינון', c.appraiserRebuildValue));
   deal.push(M('שווי הנכס לחישוב', ltvDenom(c)));
   deal.push(M('סכום הלוואה מבוקש', c.loanAmount));
   var fp = financingPct(c); deal.push(R('אחוז מימון', fp !== null && fp !== undefined ? fp + '%' : '', fp !== null && fp !== undefined ? fp : ''));
