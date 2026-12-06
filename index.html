@@ -6000,6 +6000,7 @@ function renderClientDetail() {
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn secondary small" onclick="openWhatsAppDialog('${c.id}')" title="שלח הודעת WhatsApp">💬 WhatsApp</button>
             <button class="btn secondary small" onclick="openClientEmail('${c.id}')" title="שלח מייל ללקוח">📧 מייל</button>
+            <button class="btn secondary small" onclick="openPaymentRequest('${c.id}')" title="דרישת תשלום שכ״ט — סכום + מע״מ אוטומטי" style="background:#fef9c3;border-color:#eab308;color:#713f12">💰 דרישת תשלום</button>
             <button class="btn secondary small" onclick="openMissingFieldsPopup('${c.id}')" title="הצג את כל השדות שעדיין לא מולאו — מילוי מהיר בלי לפתוח עריכה" style="background:#fef3c7;border-color:#fbbf24;color:#78350f">❓ מה חסר?${(() => { const n = getMissingClientFields(c).length; return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
             <button class="btn secondary small" onclick="openOpenItemsPopup('${c.id}')" title="הצג את כל המשימות והמסמכים הפתוחים בתיק" style="background:#dbeafe;border-color:#3b82f6;color:#1e40af">📋 מה פתוח?${(() => { const n = getOpenItemsCount(c); return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
             <button class="btn secondary small" onclick="refreshClientTasks('${c.id}')" title="רענן משימות אוטומטיות לפי סוג עסקה + רישום נוכחי (לא מוחק משימות שסימנת ✓ או שהוספת ידנית)">🔄 רענן משימות</button>
@@ -20140,6 +20141,120 @@ function sendWhatsApp(clientId) {
   refreshTaskAlertsFloat();
 }
 
+// ========== 💰 דרישת תשלום (שכ"ט) ==========
+// התבנית והמע"מ נערכים בהגדרות → תבניות הודעה ללקוח. משתנים: {ברכה} {שם} {סכום} {מעמ} {סהכ}
+const DEFAULT_PAYMENT_TPL = {
+  subject: 'דרישת תשלום שכ"ט',
+  vatPercent: 18,
+  body: '{ברכה} {שם},\n\nבהמשך לשיחתנו אודה להעברת שכ"ט\n\nבנק פאגי\nסניף 183\nחשבון 799594\nע"ש יצחק כהן\n\nע"ס {סכום} ש"ח\nמע"מ {מעמ} ש"ח\n*סה"כ {סהכ} ש"ח*\n\nאודה לקבלת אישור העברה\nתודה רבה'
+};
+function payTpl() {
+  const s = (state.settings && state.settings.paymentRequest) || {};
+  return {
+    subject: s.subject != null ? s.subject : DEFAULT_PAYMENT_TPL.subject,
+    body: s.body != null ? s.body : DEFAULT_PAYMENT_TPL.body,
+    vatPercent: (s.vatPercent != null && s.vatPercent !== '' && !isNaN(Number(s.vatPercent))) ? Number(s.vatPercent) : DEFAULT_PAYMENT_TPL.vatPercent
+  };
+}
+function updatePaymentTpl(field, val) {
+  const cur = payTpl();
+  cur[field] = field === 'vatPercent' ? Number(val) : val;
+  state.settings.paymentRequest = cur;
+  save();
+}
+function resetPaymentTpl() {
+  if (!confirm('לשחזר את נוסח ברירת המחדל של דרישת התשלום?')) return;
+  state.settings.paymentRequest = JSON.parse(JSON.stringify(DEFAULT_PAYMENT_TPL));
+  save();
+  if (typeof renderSettings === 'function') renderSettings();
+}
+function _payFirstName(c) {
+  const b = c.borrowers && c.borrowers[0];
+  const n = (b && (b.name || [b.firstName, b.lastName].filter(Boolean).join(' '))) || '';
+  return (n || String(c.name || '').split(/\s+ו(?=\S)/)[0] || '').trim();
+}
+function _payFmt(n) { return Number(n || 0).toLocaleString('he-IL', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); }
+function _payCalc() {
+  const amt = Number(String(document.getElementById('payAmount')?.value || '').replace(/[^\d.]/g, '')) || 0;
+  const pctRaw = document.getElementById('payVat')?.value;
+  const pct = pctRaw === '' || isNaN(Number(pctRaw)) ? 0 : Number(pctRaw);
+  const vat = Math.round(amt * pct) / 100;
+  const total = Math.round((amt + vat) * 100) / 100;
+  return { amt, pct, vat, total };
+}
+function _payText(c, forEmail) {
+  const { amt, vat, total } = _payCalc();
+  const blank = '______';
+  let t = payTpl().body
+    .replace(/\{ברכה\}/g, greetingByHour())
+    .replace(/\{שם\}/g, _payFirstName(c))
+    .replace(/\{סכום\}/g, amt ? _payFmt(amt) : blank)
+    .replace(/\{מעמ\}/g, amt ? _payFmt(vat) : blank)
+    .replace(/\{סהכ\}/g, amt ? _payFmt(total) : blank);
+  if (forEmail) t = t.replace(/\*([^\*\n]+?)\*/g, '$1');
+  return t;
+}
+function _payRefresh(clientId) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const { amt, vat, total } = _payCalc();
+  const sum = document.getElementById('paySummary');
+  if (sum) sum.innerHTML = amt
+    ? `מע"מ: <b>${_payFmt(vat)} ש"ח</b> &nbsp;·&nbsp; סה"כ: <b style="font-size:16px">${_payFmt(total)} ש"ח</b>`
+    : '<span style="color:var(--muted)">הקלד סכום לפני מע"מ</span>';
+  const pv = document.getElementById('payPreview');
+  if (pv) pv.value = _payText(c, false);
+}
+function openPaymentRequest(clientId) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const emails = [];
+  (c.borrowers || []).forEach(b => { if (b.email) emails.push({ label: (b.role || 'לווה') + ': ' + (b.name || ''), email: b.email }); });
+  if (c.email && !emails.some(e => e.email === c.email)) emails.push({ label: 'מייל ראשי', email: c.email });
+  showModal(`
+    <h2 class="modal-title">💰 דרישת תשלום — ${escapeHtml(_payFirstName(c))}</h2>
+    <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px">
+      <div class="form-group" style="margin:0"><label>סכום לפני מע"מ (ש"ח)</label>
+        <input id="payAmount" inputmode="decimal" placeholder="לדוגמה 5000" oninput="_payRefresh('${clientId}')" style="width:100%;font-size:18px;padding:8px;text-align:center"></div>
+      <div class="form-group" style="margin:0"><label>מע"מ %</label>
+        <input id="payVat" inputmode="decimal" value="${escapeAttr(String(payTpl().vatPercent))}" oninput="_payRefresh('${clientId}')" style="width:100%;font-size:18px;padding:8px;text-align:center"></div>
+    </div>
+    <div id="paySummary" style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin:10px 0;font-size:14px"></div>
+    <div class="form-group"><label style="font-size:12px">תצוגה מקדימה (אפשר לתקן לפני שליחה)</label>
+      <textarea id="payPreview" style="width:100%;min-height:260px;font-family:inherit;padding:10px;border:1px solid var(--border);border-radius:8px"></textarea></div>
+    ${emails.length > 1 ? `<div class="form-group"><label style="font-size:12px">מייל אל</label><select id="payEmailTo" style="width:100%">${emails.map(e => `<option value="${escapeAttr(e.email)}">${escapeHtml(e.label)} · ${escapeHtml(e.email)}</option>`).join('')}</select></div>`
+      : emails.length ? `<input type="hidden" id="payEmailTo" value="${escapeAttr(emails[0].email)}">` : ''}
+    <div class="modal-actions">
+      ${c.phone ? `<button class="btn" style="background:#22c55e" onclick="sendPaymentRequest('${clientId}','whatsapp')">💬 שלח בוואטסאפ</button>` : ''}
+      ${emails.length ? `<button class="btn" style="background:#3b82f6" onclick="sendPaymentRequest('${clientId}','email')">📧 פתח מייל ב-Gmail</button>` : ''}
+      <button class="btn secondary" onclick="closeModal()">ביטול</button>
+    </div>
+    ${!c.phone && !emails.length ? '<div style="color:#b91c1c;font-size:13px">אין ללקוח טלפון או מייל — עדכן ב"ערוך".</div>' : ''}
+  `);
+  _payRefresh(clientId);
+  setTimeout(() => { const a = document.getElementById('payAmount'); if (a) a.focus(); }, 50);
+}
+function sendPaymentRequest(clientId, channel) {
+  const c = state.clients.find(x => x.id === clientId); if (!c) return;
+  const calc = _payCalc();
+  if (!calc.amt) { alert('הקלד סכום'); document.getElementById('payAmount')?.focus(); return; }
+  const text = document.getElementById('payPreview').value;
+  const pay = { amount: calc.amt, vatPercent: calc.pct, vat: calc.vat, total: calc.total };
+  if (channel === 'whatsapp') {
+    let phone = (c.phone || '').replace(/[^0-9]/g, '');
+    if (phone.startsWith('0')) phone = '972' + phone.slice(1);
+    const a = document.createElement('a');
+    a.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text); a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    logCommunication(clientId, 'whatsapp', { to: phone, body: text, messagePreview: text.slice(0, 200), paymentRequest: pay });
+  } else {
+    const to = document.getElementById('payEmailTo')?.value || '';
+    const body = text.replace(/\*([^\*\n]+?)\*/g, '$1');
+    const subject = payTpl().subject || 'דרישת תשלום';
+    window.open('https://mail.google.com/mail/?authuser=a035591712@gmail.com&view=cm&fs=1&to=' + encodeURIComponent(to) + '&su=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body), '_blank', 'noopener');
+    logCommunication(clientId, 'email', { to, subject, body, paymentRequest: pay });
+  }
+  closeModal();
+}
+
 // ========== Global Search (Ctrl+K) ==========
 function openGlobalSearch() {
   showModal(`
@@ -21825,6 +21940,16 @@ function renderSettingsSection(id) {
 
   if (id === 'whatsapp') _unifyClientTemplates();
   if (id === 'whatsapp') return `
+    <div class="panel" style="border:2px solid #eab308">
+      <h2 class="panel-title">💰 דרישת תשלום (שכ"ט)</h2>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">משתנים: <code>{ברכה}</code> (לפי השעה), <code>{שם}</code> (הלווה הראשון), <code>{סכום}</code>, <code>{מעמ}</code>, <code>{סהכ}</code>. טקסט בין *כוכביות* יוצא מודגש בוואטסאפ.</div>
+      <div class="form-row">
+        <div class="form-group" style="margin:0;flex:3"><label style="font-size:12px">נושא המייל</label><input value="${escapeAttr(payTpl().subject)}" onchange="updatePaymentTpl('subject',this.value)"></div>
+        <div class="form-group" style="margin:0;flex:1"><label style="font-size:12px">מע"מ % (ברירת מחדל)</label><input inputmode="decimal" value="${escapeAttr(String(payTpl().vatPercent))}" onchange="updatePaymentTpl('vatPercent',this.value)" style="text-align:center"></div>
+        <div style="align-self:flex-end"><button class="btn secondary small" onclick="resetPaymentTpl()">🔄 שחזר</button></div>
+      </div>
+      <div class="form-group" style="margin-top:8px;margin-bottom:0"><label style="font-size:12px">נוסח ההודעה</label><textarea style="width:100%;min-height:260px;font-family:inherit;padding:8px;border:1px solid var(--border);border-radius:6px" onchange="updatePaymentTpl('body',this.value)">${escapeHtml(payTpl().body)}</textarea></div>
+    </div>
     <div class="panel">
       <h2 class="panel-title">💬📧 תבניות הודעה ללקוח (${(state.settings.whatsappTemplates||[]).length})</h2>
       <div style="background:#eff6ff;border:1px solid #93c5fd;padding:8px 12px;border-radius:6px;font-size:12px;color:#1e3a8a;margin-bottom:10px">💡 כל תבנית כאן זמינה גם ב-💬 WhatsApp וגם ב-📧 מייל. בוואטסאפ הנושא מופיע מודגש בראש ההודעה; במייל הוא שורת הנושא.</div>
