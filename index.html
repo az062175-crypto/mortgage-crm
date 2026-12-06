@@ -12460,8 +12460,7 @@ function renderLeadCard(c, isClosed) {
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${!isClosed ? `
-            ${c.phone ? `<button class="btn small" onclick="openWhatsAppDialog('${c.id}')" style="background:#22c55e" title="שלח הודעת WhatsApp">💬 WhatsApp</button>` : ''}
-            ${(c.email || (c.borrowers||[]).some(b=>b.email)) ? `<button class="btn small" onclick="openClientEmail('${c.id}')" style="background:#3b82f6" title="שלח מייל">📧 מייל</button>` : ''}
+            ${(c.phone || c.email || (c.borrowers||[]).some(b=>b.email)) ? `<button class="btn small" onclick="openClientMessage('${c.id}')" style="background:#22c55e" title="שליחת הודעה — WhatsApp או מייל, כולל דרישת תשלום">✉️ הודעה ללקוח</button>` : ''}
             <button class="btn small" onclick="closeLeadAsDeal('${c.id}')" style="background:var(--success)">✅ סגרנו עסקה</button>
             ${c.leadWaiting
               ? `<button class="btn small" onclick="revertLeadFromWaiting('${c.id}')" style="background:#0ea5e9" title="החזר לליד פעיל">🔙 הפוך לליד</button>`
