@@ -20143,10 +20143,13 @@ function sendWhatsApp(clientId) {
 const DEFAULT_PAYMENT_TPL = {
   subject: 'דרישת תשלום שכ"ט',
   vatPercent: 18,
-  body: '{ברכה} {שם},\n\nבהמשך לשיחתנו אודה להעברת שכ"ט\n\nבנק פאגי\nסניף 183\nחשבון 799594\nע"ש יצחק כהן\n\nע"ס {סכום} ש"ח\nמע"מ {מעמ} ש"ח\n*סה"כ {סהכ} ש"ח*\n\nאודה לקבלת אישור העברה\nתודה רבה'
+  // גרשיים עבריים (״) ו-₪ — מירכאות רגילות ליד *כוכביות* שברו את ההדגשה בוואטסאפ
+  body: '{ברכה} {שם},\n\nבהמשך לשיחתנו, אודה להעברת שכר הטרחה.\n\n▬▬▬ פרטים להעברה ▬▬▬\nבנק: פאגי\nסניף: 183\nחשבון: 799594\nע״ש: יצחק כהן\n\n▬▬▬ פירוט התשלום ▬▬▬\nסכום: {סכום} ₪\nמע״מ ({אחוז}%): {מעמ} ₪\n*סה״כ לתשלום: {סהכ} ₪*\n\nאודה לקבלת אישור העברה.\nתודה רבה,\nיצחק'
 };
+const _OLD_PAYMENT_BODY = '{ברכה} {שם},\n\nבהמשך לשיחתנו אודה להעברת שכ"ט\n\nבנק פאגי\nסניף 183\nחשבון 799594\nע"ש יצחק כהן\n\nע"ס {סכום} ש"ח\nמע"מ {מעמ} ש"ח\n*סה"כ {סהכ} ש"ח*\n\nאודה לקבלת אישור העברה\nתודה רבה';
 function payTpl() {
   const s = (state.settings && state.settings.paymentRequest) || {};
+  if (s.body === _OLD_PAYMENT_BODY) { s.body = DEFAULT_PAYMENT_TPL.body; try { save(); } catch (e) {} } // שדרוג חד-פעמי של הנוסח הישן שלא נערך
   return {
     subject: s.subject != null ? s.subject : DEFAULT_PAYMENT_TPL.subject,
     body: s.body != null ? s.body : DEFAULT_PAYMENT_TPL.body,
@@ -20180,9 +20183,10 @@ function _payCalc() {
   return { amt, pct, vat, total };
 }
 function _payText(c, forEmail) {
-  const { amt, vat, total } = _payCalc();
+  const { amt, pct, vat, total } = _payCalc();
   const blank = '______';
   let t = payTpl().body
+    .replace(/\{אחוז\}/g, _payFmt(pct))
     .replace(/\{ברכה\}/g, greetingByHour())
     .replace(/\{שם\}/g, _payFirstName(c))
     .replace(/\{סכום\}/g, amt ? _payFmt(amt) : blank)
@@ -22056,7 +22060,7 @@ function renderSettingsSection(id) {
   if (id === 'whatsapp') return `
     <div class="panel" style="border:2px solid #eab308">
       <h2 class="panel-title">💰 דרישת תשלום (שכ"ט)</h2>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">משתנים: <code>{ברכה}</code> (לפי השעה), <code>{שם}</code> (הלווה הראשון), <code>{סכום}</code>, <code>{מעמ}</code>, <code>{סהכ}</code>. טקסט בין *כוכביות* יוצא מודגש בוואטסאפ.</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">משתנים: <code>{ברכה}</code> (לפי השעה), <code>{שם}</code> (הלווה הראשון), <code>{סכום}</code>, <code>{מעמ}</code>, <code>{אחוז}</code> (אחוז המע״מ), <code>{סהכ}</code>. טקסט בין *כוכביות* יוצא מודגש בוואטסאפ.</div>
       <div class="form-row">
         <div class="form-group" style="margin:0;flex:3"><label style="font-size:12px">נושא המייל</label><input value="${escapeAttr(payTpl().subject)}" onchange="updatePaymentTpl('subject',this.value)"></div>
         <div class="form-group" style="margin:0;flex:1"><label style="font-size:12px">מע"מ % (ברירת מחדל)</label><input inputmode="decimal" value="${escapeAttr(String(payTpl().vatPercent))}" onchange="updatePaymentTpl('vatPercent',this.value)" style="text-align:center"></div>
