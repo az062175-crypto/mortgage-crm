@@ -4475,7 +4475,7 @@ function renderDashboard() {
   // but the "click banker → see all clients" dialog still lists them under their own tabs.
   const bankerCount = {};
   state.clients.forEach(c => {
-    if (c.stage === 'archive' || c.stage === 'execution') return;
+    if (c.stage === 'archive' || c.stage === 'execution' || _clientExecutedAny(c)) return; // בוצע אפילו חלק — לא פעיל
     _bankerCreditOf(c).ids.forEach(id => { bankerCount[id] = (bankerCount[id] || 0) + 1; });
   });
   (state.settings.bankers || []).forEach(b => { if (!(b.id in bankerCount)) bankerCount[b.id] = 0; });
@@ -11994,7 +11994,10 @@ function openBankSubmission(cid) {
   var person = function (title, b, primary) {
     pers.push(H(title));
     var fb = function (k) { return b[k] || (primary ? c[k] : '') || ''; };
-    pers.push(R('שם', b.name || (primary ? c.name : '') || ''));
+    var _nm = _splitHebrewName((b.name || b.firstName || b.familyName) ? b : { name: primary ? c.name : '' });
+    var _guess = !(b.firstName || b.familyName) ? ' (משוער — בדוק)' : ''; // בלי פיצול שמור: מילה ראשונה = משפחה
+    pers.push(R('שם משפחה' + _guess, _nm.family || ''));
+    pers.push(R('שם פרטי' + _guess, _nm.first || ''));
     pers.push(R('ת"ז', fb('idNumber')));
     pers.push(R('תאריך לידה', fd(b.dob)));
     pers.push(R('תאריך הנפקת ת"ז', fd(b.idIssueDate)));
@@ -14988,6 +14991,54 @@ function updatePurposeLabel() {
 }
 
 let guarantorCount = 0;
+// ----- טלפון בעריכת לקוח: קידומת + מספר בנפרד; אחרי הקידומת הסמן עובר לבד למספר -----
+// השדה המקורי נשאר (מוסתר) ומתעדכן — כל קוד השמירה ממשיך לקרוא אותו כרגיל.
+function _phonePfxLen(p) { return /^0[57]/.test(p) ? 3 : (/^0[2-49]/.test(p) ? 2 : 3); }
+function _splitPhoneInput(inp) {
+  if (!inp || inp.dataset.split || inp.type === 'hidden' || inp.type === 'checkbox') return;
+  inp.dataset.split = '1';
+  let d = String(inp.value || '').replace(/\D/g, '');
+  if (d.startsWith('972')) d = '0' + d.slice(3);
+  const L = _phonePfxLen(d), pfx0 = d.slice(0, L), num0 = d.slice(L);
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display:flex;gap:4px;direction:ltr;width:100%';
+  const st = 'padding:6px;border:1px solid var(--border);border-radius:6px;background:#fff;direction:ltr;text-align:left;font:inherit';
+  wrap.innerHTML = `<input class="phPfx" inputmode="numeric" maxlength="3" placeholder="05X" style="${st};width:58px;flex:none" value="${pfx0}"><input class="phNum" inputmode="numeric" maxlength="8" placeholder="מספר" style="${st};flex:1;min-width:0" value="${num0}">`;
+  const pfx = wrap.querySelector('.phPfx'), num = wrap.querySelector('.phNum');
+  const sync = () => {
+    const p = pfx.value.replace(/\D/g, ''), n = num.value.replace(/\D/g, '');
+    inp.value = p && n ? p + '-' + n : (p + n);
+    inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  pfx.addEventListener('input', () => {
+    pfx.value = pfx.value.replace(/\D/g, '');
+    if (pfx.value.length > _phonePfxLen(pfx.value)) { num.value = pfx.value.slice(_phonePfxLen(pfx.value)) + num.value; pfx.value = pfx.value.slice(0, _phonePfxLen(pfx.value)); }
+    if (pfx.value.length >= _phonePfxLen(pfx.value) && /^0\d/.test(pfx.value)) { num.focus(); try { num.setSelectionRange(num.value.length, num.value.length); } catch (e) {} }
+    sync();
+  });
+  pfx.addEventListener('paste', e => { // הדבקת מספר מלא בקידומת — מתפצל לבד
+    const t = (e.clipboardData && e.clipboardData.getData('text') || '').replace(/\D/g, '').replace(/^972/, '0');
+    if (t.length > 3) { e.preventDefault(); const l = _phonePfxLen(t); pfx.value = t.slice(0, l); num.value = t.slice(l); sync(); num.focus(); }
+  });
+  num.addEventListener('input', () => { num.value = num.value.replace(/\D/g, ''); sync(); });
+  num.addEventListener('keydown', e => { if (e.key === 'Backspace' && !num.value) { e.preventDefault(); pfx.focus(); } });
+  inp.style.display = 'none';
+  inp.after(wrap);
+  const refill = () => { // אם הערך מולא בקוד אחרי הפיצול (טעינת לקוח קיים)
+    if (pfx.value || num.value || !inp.value) return;
+    let v = String(inp.value).replace(/\D/g, ''); if (v.startsWith('972')) v = '0' + v.slice(3);
+    const l = _phonePfxLen(v); pfx.value = v.slice(0, l); num.value = v.slice(l);
+  };
+  setTimeout(refill, 0); setTimeout(refill, 300); setTimeout(refill, 1000);
+}
+function _splitPhonesIn(root) { (root || document).querySelectorAll('input[type="tel"]:not([data-split]), input[id$="Phone"]:not([data-split]), input[class$="Phone"]:not([data-split]), input[id*="Phone2"]:not([data-split]), input[class*="Phone "]:not([data-split])').forEach(_splitPhoneInput); }
+(function () { // בחלון עריכת/הוספת לקוח — גם בשורות שנוספות (ערב, איש קשר)
+  const mc = () => document.getElementById('modalContent');
+  const obs = new MutationObserver(() => { const m = mc(); if (m && m.querySelector('#fHasGuarantors')) _splitPhonesIn(m); });
+  const start = () => { const m = mc(); if (m) obs.observe(m, { childList: true, subtree: true }); else setTimeout(start, 500); };
+  start();
+})();
+
 // ----- אנשי קשר נוספים בתיק: שם, קרבה (מלל חופשי), נייד, מייל -----
 function addExtraContactRow(x) {
   x = x || {};
@@ -19365,6 +19416,11 @@ function openExecutedByBankDialog(bankName) {
 // Which banker(s) a file is credited to, by the owner's order: the banker field wins
 // (it's the handling banker, and confirmApprovingBanker overwrites it with the final one after approval);
 // only a file with no banker set is credited to everyone it was submitted to.
+// האם בוצע משהו מהמשכנתא (גם ביצוע חלקי)
+function _clientExecutedAny(c) {
+  if (Number(c.executedAmount) > 0) return true;
+  return (c.tasks || []).some(t => (Number(t.executedAmount) > 0) || (Array.isArray(t.executions) && t.executions.some(e => e && Number(e.amount) > 0)));
+}
 function _bankerCreditOf(c) {
   if (c.bankerId || c.bankerId2) {
     const isFinal = (c.approvals || []).some(a => a.accepted) || (c.stageHistory || []).some(h => h.stage === 'bank');
@@ -19379,8 +19435,9 @@ function openBankerClientsDialog(bankerId) {
   if (!b) return;
   const all = state.clients.filter(c => _bankerCreditOf(c).ids.includes(bankerId));
   const kindTag = { final: ['סופי', '#2563eb'], handling: ['מטפל', '#16a34a'], submitted: ['הוגש', '#64748b'] };
-  const active = all.filter(c => c.stage !== 'archive' && c.stage !== 'execution');
-  const executed = all.filter(c => c.stage === 'execution');
+  // פעיל = לא בוצע בכלל. ביצוע חלקי (אפילו שורה אחת בטבלת הביצועים) → עובר ל"בוצע"
+  const active = all.filter(c => c.stage !== 'archive' && c.stage !== 'execution' && !_clientExecutedAny(c));
+  const executed = all.filter(c => c.stage !== 'archive' && (c.stage === 'execution' || _clientExecutedAny(c)));
   const archived = all.filter(c => c.stage === 'archive');
   const renderClientRow = (c) => {
     const missing = c.requirements.filter(r => r.status === 'pending').length;
