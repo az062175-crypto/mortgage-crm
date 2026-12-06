@@ -7110,7 +7110,7 @@ function taskItemHtml(c, t) {
       inlineExtra = `<div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border-inline-start:3px solid var(--accent);border-radius:6px">
         <div style="font-size:12px;font-weight:700;color:var(--accent)">💰 כמה אושר שווי ע"פ השמאי</div>
         ${c.appraiserValue
-          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span>${Number(c.appraiserRebuildValue) > 0 ? `<span style="font-size:13px;font-weight:700;color:#7c3aed">🏗️ ערך כינון: ${fmtMoney(c.appraiserRebuildValue)}</span>` : ''}<button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
+          ? `<div style="margin-top:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:var(--accent)">💰 שווי השמאי: ${fmtMoney(c.appraiserValue)}</span><button class="btn secondary small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="padding:2px 8px;font-size:11px">✎ ערוך</button></div>`
           : `<button class="btn small" onclick="openAppraiserValueDialog('${c.id}','${valTask.id}')" style="margin-top:4px;padding:3px 10px;font-size:12px;background:var(--accent)">📝 הזן סכום</button>`
         }
       </div>`;
@@ -8580,12 +8580,24 @@ function apParseApproval(pages) {
   // 2. עמודות לפי שורת הסכומים
   let amts = near(amtLbl.y, 7).filter(i => i.x < labelX && /^[\d,]+(\.\d+)?$/.test(i.s.replace(/₪/g, '').trim()))
     .map(i => ({ x: i.x, v: num(i.s) })).filter(a => a.v >= 1000).sort((a, b) => b.x - a.x);
-  if (amts.length >= 2) { // עמודת סה"כ = האחרונה משמאל, כשהיא שווה לסכום השאר
-    const last = amts[amts.length - 1], rest = amts.slice(0, -1).reduce((s, a) => s + a.v, 0);
-    if (Math.abs(last.v - rest) < 2) amts = amts.slice(0, -1);
+  // עמודות שמות (שורת "שם ההלוואה") — כדי לזהות עמודה שהסכום שלה לא נקרא (בסריקה)
+  const nTop = nameLbl.y + 14, nBot = amtLbl.y + 7;
+  const nameXs = [];
+  items.filter(i => i.y <= nTop && i.y > nBot && i.x < labelX && /[א-ת]{2,}/.test(i.s) && !/שם ההלוואה|סכום ההלוואה|^מסלול|^סה"כ|^\(?ש"ח\)?$/.test(i.s))
+    .forEach(i => { const c = nameXs.find(x => Math.abs(x.x - i.x) < 40); if (c) c.n++; else nameXs.push({ x: i.x, n: 1 }); });
+  let total = null;
+  if (amts.length >= 2) { // עמודת סה"כ = השמאלית; שווה לסכום השאר, או גדולה מכולם כשיש עמודת שם בלי סכום
+    const last = amts[amts.length - 1], restArr = amts.slice(0, -1), rest = restArr.reduce((s, a) => s + a.v, 0);
+    const nameCols = nameXs.filter(nx => nx.x > last.x + 30).length;
+    if (Math.abs(last.v - rest) < 2 || (last.v > Math.max(...restArr.map(a => a.v)) && nameCols > restArr.length)) { total = last.v; amts = restArr; }
   }
   if (!amts.length) return { error: 'לא נמצאו סכומים בסל המוצע' };
   const cols = amts.map(a => ({ x: a.x, amount: a.v, name: [], months: null, rate: null }));
+  if (total != null) { // עמודת שם בלי סכום → סכום = סה"כ פחות השאר (רק כשחסרה אחת)
+    const missing = nameXs.filter(nx => nx.x > (Math.min(...amts.map(a => a.x)) - 120) && !cols.some(c => Math.abs(c.x - nx.x) < 45));
+    const rest = cols.reduce((s, c) => s + c.amount, 0);
+    if (missing.length === 1 && total - rest > 0) { cols.push({ x: missing[0].x, amount: total - rest, name: [], months: null, rate: null, derived: true }); cols.sort((a, b) => b.x - a.x); }
+  }
   const colFor = (x, maxDist) => {
     let best = null, d = Infinity;
     cols.forEach(c => { const dd = Math.abs(c.x - x); if (dd < d) { d = dd; best = c; } });
@@ -8619,7 +8631,7 @@ function apParseApproval(pages) {
   };
   const tracks = cols.map(c => {
     const name = c.name.join(' ');
-    return { name, type: classify(name), amount: c.amount, months: c.months, rate: c.rate };
+    return { name, type: classify(name), amount: c.amount, months: c.months, rate: c.rate, derived: !!c.derived };
   });
   return { page: pi + 1, tracks };
 }
@@ -8631,6 +8643,90 @@ async function _apLoadPdfJs() {
   window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   return window.pdfjsLib;
 }
+// OCR לאישור סרוק: מרנדר עמודים (קודם האמצעיים — שם בדרך כלל הסל המוצע), מזהה מילים, ומחבר אותן לקטעים כמו בטקסט של PDF
+// OCR של קנבס → קטעי טקסט/מספרים עם מיקום (כמו הטקסט של PDF). scale = פיקסלים לנקודת PDF
+async function _apOcrCanvas(worker, cv, scale) {
+  try { _idEnhance(cv); } catch (e) {}
+  const { data } = await worker.recognize(cv);
+  const items = [];
+  const isNum = w => /^[\d.,%₪()\-\/]+$/.test(w.text.replace(/[|‎‏]/g, '').trim());
+  (data.lines || []).forEach(line => {
+    const ws = (line.words || []).filter(w => w.text && w.text.replace(/[|‎‏]/g, '').trim()).sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    if (!ws.length) return;
+    const h = Math.max(8, line.bbox.y1 - line.bbox.y0);
+    let seg = [ws[0]];
+    const flush = () => {
+      const x0 = Math.min(...seg.map(w => w.bbox.x0)), yc = seg.reduce((s, w) => s + (w.bbox.y0 + w.bbox.y1) / 2, 0) / seg.length;
+      const text = seg.slice().sort((a, b) => b.bbox.x0 - a.bbox.x0).map(w => w.text).join(' ').replace(/[|‎‏]/g, '').trim(); // עברית: מימין לשמאל
+      if (text) items.push({ x: Math.round(x0 / scale), y: Math.round((cv.height - yc) / scale), s: text });
+    };
+    for (let i = 1; i < ws.length; i++) {
+      // קטע חדש כשיש רווח גדול, או במעבר בין מילה למספר (כדי שהתווית והערך לא יתחברו)
+      if (ws[i].bbox.x0 - ws[i - 1].bbox.x1 > h * 1.6 || isNum(ws[i]) !== isNum(ws[i - 1]) || isNum(ws[i])) { flush(); seg = [ws[i]]; } else seg.push(ws[i]);
+    }
+    flush();
+  });
+  return items;
+}
+// אישור סרוק: עמודים מהאמצע החוצה (שם בדרך כלל הסל המוצע), עוצרים כשנמצא
+async function _apOcrFindProposed(doc, progress) {
+  await _idLoadTesseract();
+  const worker = await Tesseract.createWorker('heb+eng', 1, {});
+  try {
+    const n = doc.numPages, order = [];
+    const mid = Math.min(n, 6);
+    for (let d = 0; d < n; d++) { [mid + d, mid - d].forEach(p => { if (p >= 1 && p <= n && order.indexOf(p) < 0) order.push(p); }); }
+    const out = Array.from({ length: n }, () => ({ items: [] }));
+    let tried = 0;
+    for (const p of order) {
+      tried++;
+      progress('קורא סריקה — עמוד ' + p + ' (' + tried + '/' + n + ')…');
+      const page = await doc.getPage(p);
+      const scale = 3, vp = page.getViewport({ scale });
+      const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+      await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+      const items = await _apOcrCanvas(worker, cv, scale);
+      out[p - 1] = { items };
+      const txt = items.map(i => i.s).join(' ');
+      if (/מוצע/.test(txt) && /הלוואה/.test(txt) && !/אחיד/.test(txt) && items.some(i => /סכום/.test(i.s))) return out;
+    }
+    return null;
+  } finally { try { await worker.terminate(); } catch (e) {} }
+}
+// מילוי טבלת הרכב ההלוואה מתוצאת הקריאה
+function _apFillFromPages(pages, scanned, say) {
+  const r = apParseApproval(pages);
+  if (r.error) { say('⚠️ ' + escapeHtml(r.error) + '. אפשר למלא ידנית.', true); return; }
+  const by = {}, unknown = [];
+  r.tracks.forEach(t => { // איחוד מסלולים מאותו סוג (למשל זכאות + קבועה צמודה)
+    if (!t.type) { unknown.push(t); return; }
+    const b = by[t.type] || (by[t.type] = { amount: 0, rateW: 0, rateAmt: 0, months: 0, names: [], derived: false, noRate: false, noMonths: false });
+    b.amount += t.amount; if (t.rate) { b.rateW += t.rate * t.amount; b.rateAmt += t.amount; } else b.noRate = true;
+    if (t.months) b.months = Math.max(b.months, t.months); else b.noMonths = true;
+    b.names.push(t.name); if (t.derived) b.derived = true;
+  });
+  document.querySelectorAll('#loanTable tr[data-track]').forEach(tr => {
+    const id = tr.dataset.track, b = by[id];
+    const a = tr.querySelector('.lc-amt'), y = tr.querySelector('.lc-yrs'), rt = tr.querySelector('.lc-rate');
+    a.value = b ? Math.round(b.amount).toLocaleString('en-US') : '';
+    y.value = b && b.months ? +(b.months / 12).toFixed(2) : '';
+    rt.value = b && b.rateAmt ? +(b.rateW / b.rateAmt).toFixed(3) : '';
+  });
+  recalcLoan();
+  const lbl = id => (LOAN_TRACKS.find(x => x.id === id) || {}).label || id;
+  const lines = Object.keys(by).map(id => {
+    const b = by[id], miss = [];
+    if (b.derived) miss.push('הסכום חושב מהסה"כ');
+    if (b.noMonths) miss.push('שנים לא נקראו — מלא ידנית');
+    if (b.noRate) miss.push('ריבית לא נקראה — מלא ידנית');
+    return '• <b>' + escapeHtml(lbl(id)) + '</b>: ' + Math.round(b.amount).toLocaleString('en-US') + ' ₪' +
+      (b.names.length > 1 ? ' <span style="color:#92400e">(אוחדו ' + b.names.length + ' מסלולים: ' + escapeHtml(b.names.join(' + ')) + ')</span>' : '') +
+      (miss.length ? ' <span style="color:#b91c1c">— ' + miss.join(' · ') + '</span>' : '');
+  });
+  const warn = unknown.length ? '<div style="color:#b91c1c;margin-top:4px">⚠️ מסלול שלא זוהה ולא מולא: ' + unknown.map(u => escapeHtml(u.name || '?') + ' — ' + Math.round(u.amount).toLocaleString('en-US') + ' ₪').join(', ') + '</div>' : '';
+  say((scanned ? '<div style="color:#b45309;font-weight:700">📷 נקרא בזיהוי תווים מסריקה/תמונה — בדוק כל מספר מול המסמך לפני שמירה.</div>' : '') +
+    '✓ נטען הסל המוצע' + (pages.length > 1 ? ' (עמוד ' + r.page + ' בקובץ)' : '') + '. בדוק ולחץ "שמור":<br>' + lines.join('<br>') + warn);
+}
 async function lcImportApproval(input) {
   const file = input.files && input.files[0]; input.value = '';
   const note = document.getElementById('lcImportNote');
@@ -8638,6 +8734,17 @@ async function lcImportApproval(input) {
   if (!file) return;
   say('⏳ קורא את האישור העקרוני…');
   try {
+    if (/^image\//.test(file.type) || /\.(jpe?g|png|webp)$/i.test(file.name)) { // צילום / תמונה של האישור
+      await _idLoadTesseract();
+      const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error('לא ניתן לפתוח את התמונה')); im.src = URL.createObjectURL(file); });
+      const k = Math.max(1, 2600 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      say('⏳ קורא את התמונה (זיהוי תווים)…');
+      const worker = await Tesseract.createWorker('heb+eng', 1, {});
+      let items; try { items = await _apOcrCanvas(worker, cv, cv.width / 595); } finally { try { await worker.terminate(); } catch (e) {} } // נרמול לרוחב עמוד A4 בנקודות
+      return _apFillFromPages([{ items }], true, say);
+    }
     const pdfjs = await _apLoadPdfJs();
     const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
     const pages = [];
@@ -8645,29 +8752,11 @@ async function lcImportApproval(input) {
       const tc = await (await doc.getPage(p)).getTextContent();
       pages.push({ items: tc.items.filter(i => i.str && i.str.trim()).map(i => ({ x: Math.round(i.transform[4]), y: Math.round(i.transform[5]), s: i.str })) });
     }
-    if (!pages.some(p => p.items.length > 20)) { say('⚠️ לא נמצא טקסט בקובץ — כנראה סריקה (תמונה). צריך את קובץ ה-PDF המקורי מהבנק.', true); return; }
-    const r = apParseApproval(pages);
-    if (r.error) { say('⚠️ ' + escapeHtml(r.error) + '. אפשר למלא ידנית.', true); return; }
-    // איחוד מסלולים מאותו סוג (למשל זכאות + קבועה צמודה)
-    const by = {}, unknown = [];
-    r.tracks.forEach(t => {
-      if (!t.type) { unknown.push(t); return; }
-      const b = by[t.type] || (by[t.type] = { amount: 0, rateW: 0, months: 0, names: [] });
-      b.amount += t.amount; b.rateW += (t.rate || 0) * t.amount; b.months = Math.max(b.months, t.months || 0); b.names.push(t.name);
-    });
-    document.querySelectorAll('#loanTable tr[data-track]').forEach(tr => {
-      const id = tr.dataset.track, b = by[id];
-      const a = tr.querySelector('.lc-amt'), y = tr.querySelector('.lc-yrs'), rt = tr.querySelector('.lc-rate');
-      a.value = b ? Math.round(b.amount).toLocaleString('en-US') : '';
-      y.value = b && b.months ? +(b.months / 12).toFixed(2) : '';
-      rt.value = b && b.amount ? +(b.rateW / b.amount).toFixed(2) : '';
-    });
-    recalcLoan();
-    const lbl = id => (LOAN_TRACKS.find(x => x.id === id) || {}).label || id;
-    const lines = Object.keys(by).map(id => '• <b>' + escapeHtml(lbl(id)) + '</b>: ' + Math.round(by[id].amount).toLocaleString('en-US') + ' ₪' +
-      (by[id].names.length > 1 ? ' <span style="color:#92400e">(אוחדו ' + by[id].names.length + ' מסלולים: ' + escapeHtml(by[id].names.join(' + ')) + ')</span>' : ''));
-    const warn = unknown.length ? '<div style="color:#b91c1c;margin-top:4px">⚠️ מסלול שלא זוהה ולא מולא: ' + unknown.map(u => escapeHtml(u.name || '?') + ' — ' + Math.round(u.amount).toLocaleString('en-US') + ' ₪').join(', ') + '</div>' : '';
-    say('✓ נטען הסל המוצע (עמוד ' + r.page + ' בקובץ). בדוק ולחץ "שמור":<br>' + lines.join('<br>') + warn);
+    if (pages.some(p => p.items.length > 20)) return _apFillFromPages(pages, false, say);
+    // סריקה — זיהוי תווים בעמודים עד שנמצא הסל המוצע
+    const ocrPages = await _apOcrFindProposed(doc, (msg) => say('⏳ ' + msg));
+    if (!ocrPages) { say('⚠️ הקובץ הוא סריקה ולא הצלחתי למצוא בו את "הסל המוצע". אפשר למלא ידנית.', true); return; }
+    return _apFillFromPages(ocrPages, true, say);
   } catch (e) {
     say('⚠️ לא הצלחתי לקרוא את הקובץ: ' + escapeHtml(e && e.message || String(e)), true);
   }
@@ -8694,7 +8783,7 @@ function openLoanCompositionDialog(clientId, taskId) {
       <span style="margin-inline-start:14px;color:#64748b">· שליש: <strong style="color:#0f172a">${fmtMoney(Math.round((Number(c.loanAmount)||0)/3))}</strong></span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;margin:-4px 0 10px">
-      <label class="btn secondary small" style="cursor:pointer;margin:0">📄 טען מאישור עקרוני (PDF)<input type="file" accept="application/pdf,.pdf" style="display:none" onchange="lcImportApproval(this)"></label>
+      <label class="btn secondary small" style="cursor:pointer;margin:0">📄 טען מאישור עקרוני (PDF / תמונה)<input type="file" accept="application/pdf,.pdf,image/*" style="display:none" onchange="lcImportApproval(this)"></label>
       <span style="font-size:12px;color:var(--muted)">ממלא רק את הסל המוצע · הקובץ לא נשמר</span>
     </div>
     <div id="lcImportNote" style="display:none;border:1px solid #86efac;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:13px;line-height:1.6"></div>
@@ -9368,11 +9457,6 @@ function openAppraiserValueDialog(clientId, taskId) {
       <input id="avAmount" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${preset || ''}">
       <div style="font-size:11px;color:var(--muted);margin-top:4px">מולא לפי מחיר החוזה. ערוך אם השמאי נתן ערך אחר, או שמור ישר.</div>
     </div>
-    <div class="form-group">
-      <label>ערך כינון (₪) <span style="font-weight:400;color:var(--muted)">— אופציונלי</span></label>
-      <input id="avRebuild" type="number" min="0" step="1000" style="width:100%;font-size:16px" value="${Number(c.appraiserRebuildValue) > 0 ? Number(c.appraiserRebuildValue) : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault();submitAppraiserValue('${clientId}','${taskId}');}">
-      <div style="font-size:11px;color:var(--muted);margin-top:4px">נשמר בנפרד משווי השמאי ולא משפיע על אחוז המימון.</div>
-    </div>
     <div class="modal-actions">
       <button class="btn" onclick="submitAppraiserValue('${clientId}','${taskId}')">שמור</button>
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
@@ -9402,8 +9486,6 @@ function submitAppraiserValue(clientId, taskId) {
   }
   c.appraiserValue = amount;
   c.appraiserValueAt = now();
-  const _rb = Number((document.getElementById('avRebuild') || {}).value) || 0;
-  if (_rb > 0) c.appraiserRebuildValue = _rb; else delete c.appraiserRebuildValue;
   t.status = 'done'; t.done = true; t.doneAt = now();
   t.history = t.history || []; t.history.push({ status: 'done', at: now() });
   save(); closeModal();
@@ -11898,7 +11980,6 @@ function openBankSubmission(cid) {
   deal.push(R('תת חלקה', c.propertyTatHelka || ''));
   deal.push(M('מחיר חוזה', c.propertyValue));
   deal.push(M('שווי שמאי', c.appraiserValue));
-  deal.push(M('ערך כינון', c.appraiserRebuildValue));
   deal.push(M('שווי הנכס לחישוב', ltvDenom(c)));
   deal.push(M('סכום הלוואה מבוקש', c.loanAmount));
   var fp = financingPct(c); deal.push(R('אחוז מימון', fp !== null && fp !== undefined ? fp + '%' : '', fp !== null && fp !== undefined ? fp : ''));
