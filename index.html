@@ -9824,10 +9824,13 @@ function renderSignatureMessage(scope) {
   let filtered = sigTasks;
   if (scope === 'missing') filtered = sigTasks.filter(t => (t.status || 'active') !== 'done');
   else if (scope === 'done') filtered = sigTasks.filter(t => (t.status || 'active') === 'done');
+  // ערבים תומכים (ברירת מחדל כשיש ערבים): הקמת הרשאה נדרשת מהלווים וגם מהערבים
+  const _supGuar = (c.guarantors || []).length > 0 && c.supportingGuarantors !== false;
+  const _sigTitle = t => (_supGuar && /הקמת הרשאה/.test(t.title || '') && !/ערבים/.test(t.title || '')) ? t.title + ' לווים + ערבים' : t.title;
   const list = filtered.map(t => {
     const isDone = (t.status || 'active') === 'done';
-    if (scope === 'all') return (isDone ? '☑' : '☐') + ' ' + t.title;
-    return '• ' + t.title;
+    if (scope === 'all') return (isDone ? '☑' : '☐') + ' ' + _sigTitle(t);
+    return '• ' + _sigTitle(t);
   }).join('\n') || '(אין)';
   const bankInfoClient = banker
     ? `\nמקום: בנק ${banker.bank||''}${banker.branch?' · סניף '+banker.branch:''}\nבנקאי מטפל: ${banker.name||''}${bankerAddr(banker)?'\nכתובת: '+bankerAddr(banker):''}`
@@ -13506,6 +13509,10 @@ function openNewClientModal(editClient, warningMessage) {
         יש ערבים
       </label>
       <div id="fGuarantorsWrap" style="display:none;margin-top:10px">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-bottom:8px;background:#fff;border:1px solid #fcd34d;border-radius:8px;padding:6px 10px">
+          <input type="checkbox" id="fSupportingGuarantors" checked style="width:16px;height:16px;accent-color:var(--accent)">
+          <span><b>ערבים תומכים</b> <span style="color:#92400e;font-size:12px">— הקמת ההרשאה נדרשת גם מהערבים (לווים + ערבים)</span></span>
+        </label>
         <div id="fGuarantorsList"></div>
         <button type="button" class="btn secondary small" onclick="addGuarantorRow()">+ הוסף ערב</button>
       </div>
@@ -13729,6 +13736,7 @@ function openNewClientModal(editClient, warningMessage) {
     // Guarantors
     if (c.guarantors && c.guarantors.length) {
       document.getElementById('fHasGuarantors').checked = true;
+      if (document.getElementById('fSupportingGuarantors')) document.getElementById('fSupportingGuarantors').checked = c.supportingGuarantors !== false;
       toggleGuarantorsWrap();
       document.querySelectorAll('.gRow').forEach(el => el.remove());
       c.guarantors.forEach(g => { addGuarantorRow(g); });
@@ -16788,6 +16796,7 @@ function submitNewClient() {
     contractPaymentDate: (document.getElementById('fContractPaymentDate')?.value || '').trim(),
     apartmentType: (document.querySelector('input[name="fApartmentType"]:checked') || {}).value || '',
     guarantors: document.getElementById('fHasGuarantors').checked ? collectGuarantors() : [],
+    supportingGuarantors: document.getElementById('fSupportingGuarantors') ? document.getElementById('fSupportingGuarantors').checked : true,
     dealDetails: collectDealDetails(),
     notes: document.getElementById('fNotes').value.trim(),
   };
