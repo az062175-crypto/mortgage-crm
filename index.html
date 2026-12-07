@@ -12001,7 +12001,9 @@ function openBankSubmission(cid) {
     pers.push(R('ת"ז', fb('idNumber')));
     pers.push(R('תאריך לידה', fd(b.dob)));
     pers.push(R('תאריך הנפקת ת"ז', fd(b.idIssueDate)));
-    pers.push(R('נייד', fb('phone')));
+    var _ph = String(fb('phone')).replace(/\D/g, '').replace(/^972/, '0'), _pl = _ph ? _phonePfxLen(_ph) : 0;
+    pers.push(R('נייד · קידומת', _ph.slice(0, _pl)));
+    pers.push(R('נייד · מספר', _ph.slice(_pl)));
     pers.push(R('מייל', fb('email')));
     pers.push(R('סוג העסקה', (b.employmentTypes || [b.employmentType].filter(Boolean)).join(', ')));
     pers.push(R('מקום עבודה', Array.isArray(b.employers) ? b.employers.join(', ') : (b.employers || '')));
