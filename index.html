@@ -12078,22 +12078,37 @@ function openBankSubmission(cid) {
   deal.push(R('תאריך תשלום', fd(c.contractPaymentDate)));
   if (banker) deal.push(R('בנקאי מטפל', [banker.name, banker.bank, banker.branch ? 'סניף ' + banker.branch : ''].filter(Boolean).join(' · ')));
   var dd = c.dealDetails || {};
-  var add = function (k, v) { if (v) deal.push(R(k, v)); };
-  var contact = function (nm, ph, em) { return [nm, ph, em].filter(Boolean).join(' · '); };
+  // צד לעסקה: שם, ואז כל מספר מפוצל לקידומת ולמספר, ואז מייל
+  var party = function (title, nm, mobile, phone, em) {
+    var nums = [];
+    [mobile, phone].forEach(function (v) {
+      String(v || '').split(/[\/,;]/).forEach(function (x) {
+        var d = x.replace(/\D/g, '').replace(/^972/, '0');
+        if (d && nums.indexOf(d) < 0) nums.push(d);
+      });
+    });
+    if (nm) deal.push(R(title + ' · שם', nm));
+    nums.forEach(function (d) {
+      var l = _phonePfxLen(d), kind = /^05/.test(d) ? 'נייד' : 'טלפון';
+      deal.push(R(title + ' · ' + kind + ' · קידומת', d.slice(0, l)));
+      deal.push(R(title + ' · ' + kind + ' · מספר', d.slice(l)));
+    });
+    if (em) deal.push(R(title + ' · מייל', em));
+  };
   if (dd.secondHand) {
     var sh = dd.secondHand;
     var sellers = Array.isArray(sh.sellers) && sh.sellers.length ? sh.sellers : [{ name: sh.sellerName, phone: sh.sellerPhone, email: sh.sellerEmail }];
     deal.push(H('יד שנייה — צדדים'));
-    sellers.forEach(function (x, i) { add('מוכר ' + (i + 1), contact(x.name, x.phone, x.email)); });
-    add('עו"ד קונה', contact(sh.buyerLawyer, _ph(sh.buyerLawyerMobile, sh.buyerLawyerPhone), sh.buyerLawyerEmail));
-    add('עו"ד מוכר', contact(sh.sellerLawyer, _ph(sh.sellerLawyerMobile, sh.sellerLawyerPhone), sh.sellerLawyerEmail));
+    sellers.forEach(function (x, i) { party('מוכר ' + (i + 1), x.name, x.mobile, x.phone, x.email); });
+    party('עו"ד קונה', sh.buyerLawyer, sh.buyerLawyerMobile, sh.buyerLawyerPhone, sh.buyerLawyerEmail);
+    party('עו"ד מוכר', sh.sellerLawyer, sh.sellerLawyerMobile, sh.sellerLawyerPhone, sh.sellerLawyerEmail);
   }
   [['firstHand', 'יד ראשונה — צדדים'], ['mchirLm', 'מחיר למשתכן — צדדים']].forEach(function (k) {
     var f = dd[k[0]]; if (!f) return;
     deal.push(H(k[1]));
-    add('קבלן', contact(f.contractor, _ph(f.contractorMobile, f.contractorPhone), ''));
-    add('עו"ד קונה', contact(f.buyerLawyer, _ph(f.buyerLawyerMobile, f.buyerLawyerPhone), f.buyerLawyerEmail));
-    add('עו"ד קבלן', contact(f.contractorLawyer, _ph(f.contractorLawyerMobile, f.contractorLawyerPhone), f.contractorLawyerEmail));
+    party('קבלן', f.contractor, f.contractorMobile, f.contractorPhone, '');
+    party('עו"ד קונה', f.buyerLawyer, f.buyerLawyerMobile, f.buyerLawyerPhone, f.buyerLawyerEmail);
+    party('עו"ד קבלן', f.contractorLawyer, f.contractorLawyerMobile, f.contractorLawyerPhone, f.contractorLawyerEmail);
   });
   var tracks = c.loanComposition && c.loanComposition.tracks ? c.loanComposition.tracks : {};
   var filled = LOAN_TRACKS.filter(function (tr) { return tracks[tr.id] && Number(tracks[tr.id].amount) > 0; });
