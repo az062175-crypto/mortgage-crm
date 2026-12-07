@@ -11986,6 +11986,8 @@ function openBankSubmission(cid) {
   var money = function (v) { var n = Number(v); return (isNaN(n) || !n) ? '' : fmtMoney(n); };
   var R = function (label, show, copy) { return { l: label, v: show == null ? '' : String(show), c: copy == null ? (show == null ? '' : String(show)) : String(copy) }; };
   var H = function (t) { return { h: t }; };
+  // טלפון בשורה אחת: קידומת ומספר, כל אחד מועתק בנפרד
+  var P = function (label, pfx, num) { return { l: label, v: pfx + num, c: pfx + num, p: pfx || num ? [pfx, num] : null }; };
   var M = function (label, v) { return R(label, money(v), num(v)); };
   var sections = [];
 
@@ -12002,8 +12004,7 @@ function openBankSubmission(cid) {
     pers.push(R('תאריך לידה', fd(b.dob)));
     pers.push(R('תאריך הנפקת ת"ז', fd(b.idIssueDate)));
     var _ph = String(fb('phone')).replace(/\D/g, '').replace(/^972/, '0'), _pl = _ph ? _phonePfxLen(_ph) : 0;
-    pers.push(R('נייד · קידומת', _ph.slice(0, _pl)));
-    pers.push(R('נייד · מספר', _ph.slice(_pl)));
+    pers.push(P('נייד', _ph.slice(0, _pl), _ph.slice(_pl)));
     pers.push(R('מייל', fb('email')));
     pers.push(R('סוג העסקה', (b.employmentTypes || [b.employmentType].filter(Boolean)).join(', ')));
     pers.push(R('מקום עבודה', Array.isArray(b.employers) ? b.employers.join(', ') : (b.employers || '')));
@@ -12090,8 +12091,7 @@ function openBankSubmission(cid) {
     if (nm) deal.push(R(title + ' · שם', nm));
     nums.forEach(function (d) {
       var l = _phonePfxLen(d), kind = /^05/.test(d) ? 'נייד' : 'טלפון';
-      deal.push(R(title + ' · ' + kind + ' · קידומת', d.slice(0, l)));
-      deal.push(R(title + ' · ' + kind + ' · מספר', d.slice(l)));
+      deal.push(P(title + ' · ' + kind, d.slice(0, l), d.slice(l)));
     });
     if (em) deal.push(R(title + ' · מייל', em));
   };
@@ -12148,7 +12148,7 @@ function openBankSubmission(cid) {
         var l = document.createElement('span'); l.className = 'l'; l.textContent = r.l;
         var v = document.createElement('span'); v.className = 'v'; v.textContent = r.v || '—';
         d.appendChild(l); d.appendChild(v);
-        if (r.c) { var b = document.createElement('button'); b.textContent = '📋'; b.title = 'העתק'; b.onclick = function () { cp(r.c, b); }; d.appendChild(b); v.classList.add('click'); v.title = 'לחיצה מעתיקה'; v.onclick = function () { cp(r.c, b); }; }
+        if (r.c) { var b = document.createElement('button'); b.textContent = '📋'; b.title = 'העתק'; b.onclick = function () { cp(r.c, b); }; d.appendChild(b); if (r.p) { v.textContent = ''; v.classList.add('phone'); r.p.forEach(function (part) { var x = document.createElement('span'); x.className = 'part'; x.textContent = part; x.title = 'לחיצה מעתיקה'; x.onclick = function () { cp(part, b); }; v.appendChild(x); }); b.title = 'העתק מספר מלא'; } else { v.classList.add('click'); v.title = 'לחיצה מעתיקה'; v.onclick = function () { cp(r.c, b); }; } }
         box.appendChild(d);
       });
       body.appendChild(box);
@@ -12159,7 +12159,7 @@ function openBankSubmission(cid) {
     '.sec{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:6px 16px 12px;margin-bottom:18px}.sec h2{font-size:17px;color:#1e40af;border-bottom:2px solid #e2e8f0;padding:10px 0 8px;margin:0 0 4px}' +
     '.sub{background:#eff6ff;color:#1e40af;font-weight:700;font-size:13px;padding:6px 10px;border-radius:8px;margin:12px 0 2px}' +
     '.row{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px solid #f1f5f9}.row.alt{background:#e8edf5}.row:hover{background:#fef9c3}.row.copied,.row.copied:hover{background:#bbf7d0}' +
-    '.v.click{cursor:pointer}.v.click:hover{color:#1d4ed8}.row.copied .v::after{content:"✓ הועתק";display:inline-block;margin-inline-start:12px;background:#16a34a;color:#fff;border-radius:999px;padding:1px 10px;font-size:12px;font-weight:700}' +
+    '.part{display:inline-block;cursor:pointer;border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:1px 12px;margin-inline-start:8px;direction:ltr}.part:hover{border-color:#818cf8;background:#e0e7ff;color:#1d4ed8}.v.phone{direction:ltr;text-align:right}.v.click{cursor:pointer}.v.click:hover{color:#1d4ed8}.row.copied .v::after{content:"✓ הועתק";display:inline-block;margin-inline-start:12px;background:#16a34a;color:#fff;border-radius:999px;padding:1px 10px;font-size:12px;font-weight:700}' +
     '.l{width:230px;flex:none;color:#64748b;font-size:13px}.v{flex:1;font-size:15px;font-weight:600;word-break:break-word;white-space:pre-wrap}.empty .v{color:#cbd5e1;font-weight:400}' +
     'button{flex:none;border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;width:36px;height:30px;cursor:pointer;font-size:15px}button:hover{background:#e0e7ff;border-color:#818cf8}button.ok{background:#16a34a;color:#fff;border-color:#16a34a}' +
     '@media(max-width:560px){.l{width:110px}}';
