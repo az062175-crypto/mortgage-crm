@@ -7977,7 +7977,12 @@ function openContactEmailDialog(clientId, contextTitle) {
   const subjectFull = _emailSubjectClient(c) + (contextTitle ? ' · ' + contextTitle : '');
   const subjectClient = contextTitle || clientName;
   const greeting = greetingByHour();
-  const bodyPreset = fillEmailTpl('contactEmail', { greeting: greeting }, {}).body;
+  let bodyPreset = fillEmailTpl('contactEmail', { greeting: greeting }, {}).body;
+  const _ins = /ביטוח (ה)?(חיים|מבנה)/.test(contextTitle || '') ? _insBlock(c, contextTitle) : '';
+  if (_ins) { // אחרי שורת הברכה
+    const _at = bodyPreset.indexOf('\n\n');
+    bodyPreset = _at < 0 ? bodyPreset + '\n\n' + _ins : bodyPreset.slice(0, _at) + '\n\n' + _ins + bodyPreset.slice(_at);
+  }
   // Client & borrowers — at the top of the list
   const clientRecipients = [];
   (c.borrowers || []).forEach((b, i) => {
@@ -8099,13 +8104,16 @@ function openInsuranceRequestDialog(clientId, channel) {
   // Editable template from Settings; falls back to default
   const defaultTpl = `{greeting},\n\nאודה אם תוכל/י ליצור קשר עם הלקוח הנ"ל,\nלצורך הצעה לביטוח חיים + מבנה.\n\n🏦 בנק: {bank}\n\n{primary}{spouse}{attachments}\n\nבתודה,\nיצחק`;
   const tpl = (state.settings && state.settings.insuranceEmailTemplate) || defaultTpl;
-  const bodyText = tpl
+  const _agentIns = _insBlock(c, 'חיים מבנה');
+  if (_agentIns) spouseBlock += '\n\n───────────────\n' + _agentIns;
+  let bodyText = tpl
     .replace(/\{greeting\}/g, greeting)
     .replace(/\{bank\}/g, bankName)
     .replace(/\{primary\}/g, primaryBlock)
     .replace(/\{spouse\}/g, spouseBlock)
     .replace(/\{attachments\}/g, attachmentsBlock)
     .replace(/\{name\}/g, clientName);
+  if (_agentIns && tpl.indexOf('{spouse}') < 0) bodyText += '\n\n' + _agentIns;
   if (channel === 'email') {
     if (!contact.email) { alert('לסוכן אין מייל שמור. עדכן בהגדרות → אנשי קשר.'); return; }
     showModal(`
@@ -10075,6 +10083,37 @@ function setSigMsgScope(el, scope, clientId, recipient, channel) {
   renderSignatureMessage(scope);
 }
 
+// ===== נתוני ביטוח חיים / מבנה — מצורפים בכל מקום שבו הם מוזכרים =====
+function _insParts(c) {
+  // ביטוח חיים: בנק · סכום לכל מסלול + שנים, לפי האישור העקרוני, ואם אין — לפי ההרכב שסוכם
+  const banker = c.bankerId ? state.settings.bankers.find(b => b.id === c.bankerId) : null;
+  const lc = c.loanComposition || {};
+  const tr = (lc.approved && Object.keys(lc.approved.tracks || {}).length) ? lc.approved.tracks : (lc.tracks || {});
+  const life = [];
+  if (banker && banker.bank) life.push('בנק ' + banker.bank);
+  LOAN_TRACKS.forEach(t => { const d = tr[t.id]; if (d && Number(d.amount) > 0) life.push(Number(d.amount).toLocaleString('en-US') + ' ₪' + (Number(d.years) > 0 ? ' ל-' + (+Number(d.years).toFixed(1)) + ' שנים' : '')); });
+  // ביטוח מבנה: כתובת, גוש/חלקה/תת חלקה וערך כינון — רק מה שרשום בתיק
+  const addr = [[c.propertyAddress, c.propertyBuilding ? 'בניין ' + c.propertyBuilding : '', c.propertyApartment ? 'דירה ' + c.propertyApartment : ''].filter(Boolean).join(' '), c.propertyCity].filter(Boolean).join(', ');
+  const parcel = [c.propertyGush ? 'גוש ' + c.propertyGush : '', c.propertyHelka ? 'חלקה ' + c.propertyHelka : '', c.propertyTatHelka ? 'תת חלקה ' + c.propertyTatHelka : ''].filter(Boolean).join(' ');
+  const bld = [addr ? 'כתובת: ' + addr : '', parcel, Number(c.appraiserRebuildValue) > 0 ? 'ערך כינון: ' + Number(c.appraiserRebuildValue).toLocaleString('en-US') + ' ₪' : ''].filter(Boolean);
+  return { life, bld };
+}
+// שם משימה / מסמך + הנתונים בסוגריים
+function _insTitle(c, title) {
+  title = String(title || '');
+  if (!c || !/ביטוח (ה)?(חיים|מבנה)/.test(title) || /\(.*(₪|כתובת|גוש|בנק )/.test(title)) return title;
+  const p = _insParts(c);
+  const parts = [].concat(/ביטוח (ה)?חיים/.test(title) ? p.life : [], /מבנה/.test(title) ? p.bld : []);
+  return parts.length ? title + ' (' + parts.join(' · ') + ')' : title;
+}
+// קטע מפורט בשורות נפרדות (לסוכן ביטוח / הודעה על משימת ביטוח)
+function _insBlock(c, which) {
+  const p = _insParts(c), out = [];
+  if (/חיים/.test(which) && p.life.length) out.push('🛡 ביטוח חיים\n' + p.life.join('\n'));
+  if (/מבנה/.test(which) && p.bld.length) out.push('🏠 ביטוח מבנה\n' + p.bld.join('\n'));
+  return out.join('\n\n');
+}
+
 function renderSignatureMessage(scope) {
   const ctx = window._sigMsgCtx || {};
   const c = state.clients.find(x => x.id === ctx.clientId);
@@ -10106,22 +10145,10 @@ function renderSignatureMessage(scope) {
   else if (scope === 'done') filtered = sigTasks.filter(t => (t.status || 'active') === 'done');
   // ערבים תומכים (ברירת מחדל כשיש ערבים): הקמת הרשאה נדרשת מהלווים וגם מהערבים
   const _supGuar = (c.guarantors || []).length > 0 && c.supportingGuarantors !== false;
-  // ביטוח חיים: (בנק · סכום לכל מסלול + שנים) לפי האישור העקרוני, ואם אין — לפי ההרכב שסוכם
-  const _lc = c.loanComposition || {};
-  const _lcTr = (_lc.approved && Object.keys(_lc.approved.tracks || {}).length) ? _lc.approved.tracks : (_lc.tracks || {});
-  const _lifeParts = [];
-  if (banker && banker.bank) _lifeParts.push('בנק ' + banker.bank);
-  LOAN_TRACKS.forEach(tr => { const d = _lcTr[tr.id]; if (d && Number(d.amount) > 0) _lifeParts.push(Number(d.amount).toLocaleString('en-US') + ' ₪' + (Number(d.years) > 0 ? ' ל-' + (+Number(d.years).toFixed(1)) + ' שנים' : '')); });
-  // ביטוח מבנה: כתובת, גוש/חלקה/תת חלקה וערך כינון — רק מה שרשום בתיק
-  const _addr = [[c.propertyAddress, c.propertyBuilding ? 'בניין ' + c.propertyBuilding : '', c.propertyApartment ? 'דירה ' + c.propertyApartment : ''].filter(Boolean).join(' '), c.propertyCity].filter(Boolean).join(', ');
-  const _parcel = [c.propertyGush ? 'גוש ' + c.propertyGush : '', c.propertyHelka ? 'חלקה ' + c.propertyHelka : '', c.propertyTatHelka ? 'תת חלקה ' + c.propertyTatHelka : ''].filter(Boolean).join(' ');
-  const _bldParts = [_addr ? 'כתובת: ' + _addr : '', _parcel, Number(c.appraiserRebuildValue) > 0 ? 'ערך כינון: ' + Number(c.appraiserRebuildValue).toLocaleString('en-US') + ' ₪' : ''].filter(Boolean);
   const _sigTitle = t => {
     const title = t.title || '';
     if (_supGuar && /הקמת הרשאה/.test(title) && !/ערבים/.test(title)) return title + ' לווים + ערבים';
-    if (/^ביטוח חיים/.test(title) && _lifeParts.length && !/\(/.test(title)) return title + ' (' + _lifeParts.join(' · ') + ')';
-    if (/^ביטוח מבנה/.test(title) && _bldParts.length && !/\(/.test(title)) return title + ' (' + _bldParts.join(' · ') + ')';
-    return title;
+    return _insTitle(c, title);
   };
   const list = filtered.map(t => {
     const isDone = (t.status || 'active') === 'done';
@@ -11380,7 +11407,7 @@ function sendMissingDocsRequest(clientId, isFollowUp) {
   const cleanGuarantorName = n => n.replace(/\s*—\s*ערב\s*\d+\s*$/, '');
   const formatBorrowerSection = items => {
     if (!items.length) return '';
-    return `▬▬▬ 📋 ניירת של הלווים ▬▬▬\n` + items.map(r => `${box}  ${r.name}`).join('\n');
+    return `▬▬▬ 📋 ניירת של הלווים ▬▬▬\n` + items.map(r => `${box}  ${_insTitle(c, r.name)}`).join('\n');
   };
   const formatGuarantorSection = items => {
     if (!items.length) return '';
@@ -11444,7 +11471,7 @@ function sendMissingDocsWhatsApp(clientId, isFollowUp) {
   const box = '☐';
   const cleanGuarantorName = n => n.replace(/\s*—\s*ערב\s*\d+\s*$/, '');
   const sections = [];
-  if (borrowerDocs.length) sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + borrowerDocs.map(r => `${box}  ${r.name}`).join('\n'));
+  if (borrowerDocs.length) sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + borrowerDocs.map(r => `${box}  ${_insTitle(c, r.name)}`).join('\n'));
   if (guarantorDocs.length) {
     const byG = {};
     guarantorDocs.forEach(r => {
@@ -18884,7 +18911,7 @@ function _buildStageMissBody(clientId, stageLabel) {
   const items = _collectStageMissItems();
   const greet = _greetingByHour();
   const firstName = _rFirst(c, getPersonFirstName((c.borrowers || [])[0]));
-  return _rcptAddCaseLine(c, fillEmailTpl('stageMissing', { greeting: greet, firstName: firstName || '', items: items.map(it => '• ' + it).join('\n') }, {}).body);
+  return _rcptAddCaseLine(c, fillEmailTpl('stageMissing', { greeting: greet, firstName: firstName || '', items: items.map(it => '• ' + _insTitle(c, it)).join('\n') }, {}).body);
 }
 
 function _updateStageMissPreview(clientId, stageLabel) {
@@ -19603,7 +19630,7 @@ function openBankerMessageDialog(bankerId, clientId, type) {
   const _boxCh = '☐';
   const _cleanG = n => n.replace(/\s*—\s*ערב\s*\d+\s*$/, '');
   const _sections = [];
-  if (_borrower.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrower.map(r => _boxCh + '  ' + r.name).join('\n'));
+  if (_borrower.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrower.map(r => _boxCh + '  ' + _insTitle(c, r.name)).join('\n'));
   if (_guarantor.length) {
     const _byG = {};
     _guarantor.forEach(r => {
@@ -19811,8 +19838,8 @@ function _docsStatusText(c) {
   const missing = reqs.filter(r => r.status === 'pending');
   const parts = [];
   // ✓ (U+2713) ולא ✅: האימוג'י ✅ הגיע לוואטסאפ כ-"�". סימני טקסט פשוטים (✓ ☐) עוברים תקין.
-  if (got.length) parts.push(`▬▬▬ ✓ התקבלו (${got.length}) ▬▬▬\n` + got.map(r => '✓  ' + r.name).join('\n'));
-  if (missing.length) parts.push(`▬▬▬ ☐ מסמכים חסרים (${missing.length}) ▬▬▬\n` + missing.map(r => '☐  ' + r.name).join('\n'));
+  if (got.length) parts.push(`▬▬▬ ✓ התקבלו (${got.length}) ▬▬▬\n` + got.map(r => '✓  ' + _insTitle(c, r.name)).join('\n'));
+  if (missing.length) parts.push(`▬▬▬ ☐ מסמכים חסרים (${missing.length}) ▬▬▬\n` + missing.map(r => '☐  ' + _insTitle(c, r.name)).join('\n'));
   if (!missing.length && got.length) parts.push('✓ כל המסמכים התקבלו');
   return parts.length ? parts.join('\n\n') : '(אין מסמכים ברשימה)';
 }
@@ -19826,7 +19853,7 @@ function fillTemplate(text, client) {
   const _boxCh = '☐';
   const _cleanG = n => n.replace(/\s*—\s*ערב\s*\d+\s*$/, '');
   const _sections = [];
-  if (_borrowerReqs.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrowerReqs.map(r => _boxCh + '  ' + r.name).join('\n'));
+  if (_borrowerReqs.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrowerReqs.map(r => _boxCh + '  ' + _insTitle(client, r.name)).join('\n'));
   if (_guarantorReqs.length) {
     const _byG = {};
     _guarantorReqs.forEach(r => {
@@ -19951,7 +19978,7 @@ function replaceTemplateVars(text, c) {
   const _boxCh = '☐';
   const _cleanG = n => n.replace(/\s*—\s*ערב\s*\d+\s*$/, '');
   const _sections = [];
-  if (_borrowerReqs.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrowerReqs.map(r => _boxCh + '  ' + r.name).join('\n'));
+  if (_borrowerReqs.length) _sections.push('▬▬▬ 📋 ניירת של הלווים ▬▬▬\n' + _borrowerReqs.map(r => _boxCh + '  ' + _insTitle(c, r.name)).join('\n'));
   if (_guarantorReqs.length) {
     const _byG = {};
     _guarantorReqs.forEach(r => {
