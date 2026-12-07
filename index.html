@@ -27306,5 +27306,183 @@ function _waSafeUrl(url) {
   }, true);
 })();
 </script>
+<script>
+// ===== 💬 וואטסאפ ליד כל כפתור מייל =====
+// לוחצים 💬 → רצה אותה פעולת מייל (אותו נוסח, אותו חלון), ובמקום Gmail נפתח וואטסאפ.
+(function () {
+  var OPENERS = /^\s*(openStageMissingEmail|openBankCollateralEmail|sendBankCollateralFollowUp|openSellerCollateralEmail|openContactEmailDialog|openSendToAppraiserDialog|openLawyerMortgageEmail|openLegalReviewEmail|openMandateEmailDialog|openExecutionBankerEmail|openExecutionClientSummary|sendMortgageSignMessage|sigBankerMail)\(/;
+  var mode = null, swallowDrafts = 0;
+  var active = function () { return !!mode && Date.now() - mode.at < 15 * 60 * 1000; };
+  var isCompose = function (u) { return typeof u === 'string' && /^mailto:|mail\.google\.com\/mail\/.*[?&](view=cm|fs=1)/.test(u); };
+  var norm = function (v) {
+    var d = String(v || '').split(/[\/,;]/)[0].replace(/\D/g, '');
+    if (d.charAt(0) === '0') d = '972' + d.slice(1);
+    return d.length >= 11 ? d : '';
+  };
+
+  // מחפש את הטלפון של בעל כתובת המייל: קודם בתיק, אחר כך באנשי הקשר, ואז בשאר התיקים
+  function findPhone(email) {
+    var want = String(email || '').trim().toLowerCase();
+    if (!want) return null;
+    var hit = null, seen = new Set();
+    var walk = function (o, parent) {
+      if (hit || !o || typeof o !== 'object' || seen.has(o)) return;
+      seen.add(o);
+      if (!Array.isArray(o)) Object.keys(o).forEach(function (k) {
+        var v = o[k];
+        if (hit || typeof v !== 'string' || v.toLowerCase().split(/[\s,;]+/).indexOf(want) < 0) return;
+        var pre = k.replace(/e?mail.*$/i, '');
+        var keys = pre ? [pre + 'Mobile', pre + 'Phone'] : ['mobile', 'phone'];
+        var ph = keys.map(function (x) { return norm(o[x]); }).filter(Boolean)[0];
+        if (ph) hit = { phone: ph, name: o[pre + 'Name'] || o.name || (pre && o[pre]) || (parent && parent.name) || want };
+      });
+      Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === 'object') walk(o[k], o); });
+    };
+    var all = (state.clients || []);
+    walk(all.filter(function (c) { return mode && c.id === mode.cid; })[0]);
+    walk(state.settings);
+    all.forEach(function (c) { walk(c); });
+    return hit;
+  }
+
+  function end() {
+    mode = null;
+    var b = document.getElementById('waModeBar'); if (b) b.remove();
+    document.querySelectorAll('[data-wa-orig]').forEach(function (x) { x.textContent = x.dataset.waOrig; delete x.dataset.waOrig; });
+  }
+
+  function bar() {
+    if (document.getElementById('waModeBar')) return;
+    var d = document.createElement('div');
+    d.id = 'waModeBar';
+    d.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:100000;background:#16a34a;color:#fff;padding:8px 16px;border-radius:999px;font-weight:700;font-size:14px;direction:rtl;box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:nowrap';
+    d.textContent = '💬 מצב וואטסאפ — ההודעה תיפתח בוואטסאפ ולא במייל  ';
+    var x = document.createElement('button');
+    x.textContent = 'ביטול';
+    x.style.cssText = 'border:none;border-radius:999px;padding:2px 12px;cursor:pointer;font-family:inherit';
+    x.onclick = end;
+    d.appendChild(x);
+    document.body.appendChild(d);
+  }
+
+  // פותח וואטסאפ. נמען יחיד עם טלפון → ישר. אחרת → חלון בחירה
+  function send(to, text, forcePopup) {
+    var list = [], missing = [];
+    String(to || '').split(/[,;]/).map(function (x) { return x.trim(); }).filter(Boolean).forEach(function (em) {
+      var h = findPhone(em);
+      if (!h) missing.push(em);
+      else if (!list.some(function (y) { return y.phone === h.phone; })) list.push(h);
+    });
+    end();
+    var link = function (ph) { return 'https://wa.me/' + ph + '?text=' + encodeURIComponent(text || ''); };
+    if (list.length === 1 && !missing.length && !forcePopup) { window.open(link(list[0].phone), '_blank'); return; }
+    var o = document.createElement('div');
+    o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100001;display:flex;align-items:center;justify-content:center;direction:rtl';
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#fff;border-radius:14px;padding:18px;width:min(420px,92vw);display:flex;flex-direction:column;gap:8px';
+    var h2 = document.createElement('h3'); h2.textContent = '💬 למי לשלוח בוואטסאפ?'; h2.style.margin = '0'; box.appendChild(h2);
+    var add = function (label, ph) {
+      var a = document.createElement('a');
+      a.href = link(ph); a.target = '_blank'; a.rel = 'noopener'; a.textContent = label;
+      a.style.cssText = 'display:block;background:#16a34a;color:#fff;text-decoration:none;text-align:center;border-radius:8px;padding:10px;font-weight:700';
+      box.appendChild(a);
+    };
+    list.forEach(function (r) { add(r.name + ' · 0' + r.phone.slice(3), r.phone); });
+    if (missing.length) { var n = document.createElement('div'); n.style.cssText = 'font-size:12px;color:#b45309'; n.textContent = 'לא נמצא טלפון עבור: ' + missing.join(', '); box.appendChild(n); }
+    add('בחירת איש קשר בוואטסאפ', '');
+    var c = document.createElement('button'); c.className = 'btn secondary'; c.textContent = 'סגור'; c.onclick = function () { o.remove(); }; box.appendChild(c);
+    o.appendChild(box);
+    o.onclick = function (e) { if (e.target === o) o.remove(); };
+    document.body.appendChild(o);
+  }
+
+  function fromUrl(url, forcePopup) {
+    var q = new URLSearchParams(url.split('?')[1] || '');
+    var to = q.get('to') || (/^mailto:/.test(url) ? decodeURIComponent(url.slice(7).split('?')[0]) : '');
+    var text = q.get('body') || '';
+    if (text) return send(to, text, forcePopup);
+    // כשהנוסח הועתק ללוח (בלי body בכתובת)
+    var go = function (t) { send(to, t || q.get('su') || q.get('subject') || '', true); };
+    if (navigator.clipboard && navigator.clipboard.readText) { var keep = mode; navigator.clipboard.readText().then(function (t) { mode = keep; go(t); }, function () { go(''); }); }
+    else go('');
+  }
+
+  var _open = window.open;
+  window.open = function (url) {
+    if (typeof url === 'string' && swallowDrafts && url.indexOf('#drafts') > -1) { swallowDrafts--; return null; }
+    if (active() && isCompose(url)) { fromUrl(url); return null; }
+    return _open.apply(window, arguments);
+  };
+
+  // זרימות שיוצרות טיוטה / שולחות דרך Gmail — במצב וואטסאפ לא נוגעים במייל בכלל
+  ['gmailCreateDraft', 'gmailCreateDraftWithAttachments', 'gmailSendMessageWithAttachments'].forEach(function (name) {
+    var orig = window[name];
+    if (typeof orig !== 'function') return;
+    window[name] = function (o) {
+      if (!active()) return orig.apply(this, arguments);
+      var text = o.bodyText || '';
+      if (!text && o.htmlBody) {
+        var d = document.createElement('div');
+        d.innerHTML = o.htmlBody.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<li[^>]*>/gi, '• ').replace(/<\/(p|div|li|tr|h\d)>|<br\s*\/?>/gi, '$&\n');
+        text = d.textContent.replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      }
+      swallowDrafts++;
+      setTimeout(function () { swallowDrafts = 0; }, 3000);
+      send(o.to, text, true);
+      return Promise.resolve({ id: 'wa', message: null });
+    };
+  });
+
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target : null;
+    if (!t) return;
+    if (active()) {
+      var a = t.closest('a[href]');
+      if (a && isCompose(a.getAttribute('href'))) { e.preventDefault(); e.stopPropagation(); fromUrl(a.getAttribute('href')); return; }
+      // לחיצה מחוץ לחלון ההודעה מבטלת את מצב הוואטסאפ (a.click() מהקוד לא נחשב)
+      if (e.isTrusted && !t.closest('#modalContent, #waModeBar, [data-wa-btn]')) end();
+    }
+  }, true);
+
+  function decorate() {
+    document.querySelectorAll('button[onclick]:not([data-wa-done]):not([data-wa-btn])').forEach(function (b) {
+      var code = b.getAttribute('onclick') || '';
+      if (!OPENERS.test(code) || /'whatsapp'/.test(code) || b.textContent.indexOf('📧') < 0) return;
+      b.setAttribute('data-wa-done', '1');
+      var near = [b.previousElementSibling, b.nextElementSibling].some(function (x) {
+        return x && !x.hasAttribute('data-wa-btn') && code.indexOf('sendMortgageSignMessage') > -1 && /sendMortgageSignMessage\([^)]*'whatsapp'/.test(x.getAttribute('onclick') || '');
+      });
+      if (near) return;
+      var w = document.createElement('button');
+      w.type = 'button';
+      w.setAttribute('data-wa-btn', '1');
+      var small = b.classList.contains('icon-btn');
+      w.className = small ? 'icon-btn' : 'btn small';
+      w.textContent = small ? '💬' : '💬 וואטסאפ';
+      w.title = 'אותה הודעה בוואטסאפ';
+      w.style.cssText = small ? 'padding:0 4px;font-size:12px;color:#16a34a' : 'background:#16a34a;color:#fff;margin-inline-start:6px';
+      w.onclick = function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var m = code.match(/\(\s*'([^']*)'/);
+        mode = { cid: m ? m[1] : '', at: Date.now() };
+        bar();
+        b.click();
+      };
+      b.insertAdjacentElement('afterend', w);
+    });
+    // בתוך חלון ההודעה: כפתור השליחה מציג וואטסאפ
+    if (active()) document.querySelectorAll('#modalContent button').forEach(function (x) {
+      if (!x.dataset.waOrig && !x.hasAttribute('data-wa-btn') && /📧.*(Gmail|במייל)/.test(x.textContent)) { x.dataset.waOrig = x.textContent; x.textContent = '💬 פתח בוואטסאפ'; }
+    });
+  }
+  var queued = false;
+  new MutationObserver(function () {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () { queued = false; decorate(); });
+  }).observe(document.body, { childList: true, subtree: true });
+  decorate();
+})();
+</script>
 </body>
 </html>
