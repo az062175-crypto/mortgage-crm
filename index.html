@@ -12133,21 +12133,22 @@ function openBankSubmission(cid) {
   var render = function (data) {
     var body = document.getElementById('app');
     var cp = function (txt, btn) {
-      var done = function () { var o = btn.textContent; btn.textContent = '✓'; btn.classList.add('ok'); setTimeout(function () { btn.textContent = o; btn.classList.remove('ok'); }, 900); };
+      var done = function () { var row = btn.parentNode; clearTimeout(row._t); btn.textContent = '✓'; btn.classList.add('ok'); row.classList.add('copied'); row._t = setTimeout(function () { btn.textContent = '📋'; btn.classList.remove('ok'); row.classList.remove('copied'); }, 1200); };
       var fb = function () { var t = document.createElement('textarea'); t.value = txt; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (e) { } t.remove(); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fb); else fb();
     };
     data.sections.forEach(function (sec) {
       var box = document.createElement('div'); box.className = 'sec';
       var h = document.createElement('h2'); h.textContent = sec.t; box.appendChild(h);
+      var n = 0;
       sec.rows.forEach(function (r) {
         var d = document.createElement('div');
-        if (r.h) { d.className = 'sub'; d.textContent = r.h; box.appendChild(d); return; }
-        d.className = 'row' + (r.c ? '' : ' empty');
+        if (r.h) { n = 0; d.className = 'sub'; d.textContent = r.h; box.appendChild(d); return; }
+        d.className = 'row' + (r.c ? '' : ' empty') + (n++ % 2 ? ' alt' : '');
         var l = document.createElement('span'); l.className = 'l'; l.textContent = r.l;
         var v = document.createElement('span'); v.className = 'v'; v.textContent = r.v || '—';
         d.appendChild(l); d.appendChild(v);
-        if (r.c) { var b = document.createElement('button'); b.textContent = '📋'; b.title = 'העתק'; b.onclick = function () { cp(r.c, b); }; d.appendChild(b); }
+        if (r.c) { var b = document.createElement('button'); b.textContent = '📋'; b.title = 'העתק'; b.onclick = function () { cp(r.c, b); }; d.appendChild(b); v.classList.add('click'); v.title = 'לחיצה מעתיקה'; v.onclick = function () { cp(r.c, b); }; }
         box.appendChild(d);
       });
       body.appendChild(box);
@@ -12157,12 +12158,13 @@ function openBankSubmission(cid) {
     '.wrap{max-width:760px;margin:0 auto}h1{margin:0 0 4px;color:#9a3412;font-size:22px}.subt{color:#64748b;font-size:13px;margin-bottom:16px}' +
     '.sec{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:6px 16px 12px;margin-bottom:18px}.sec h2{font-size:17px;color:#1e40af;border-bottom:2px solid #e2e8f0;padding:10px 0 8px;margin:0 0 4px}' +
     '.sub{background:#eff6ff;color:#1e40af;font-weight:700;font-size:13px;padding:6px 10px;border-radius:8px;margin:12px 0 2px}' +
-    '.row{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px solid #f1f5f9}.row:hover{background:#fafaf9}' +
+    '.row{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px solid #f1f5f9}.row.alt{background:#e8edf5}.row:hover{background:#fef9c3}.row.copied,.row.copied:hover{background:#bbf7d0}' +
+    '.v.click{cursor:pointer}.v.click:hover{color:#1d4ed8}.row.copied .v::after{content:"✓ הועתק";display:inline-block;margin-inline-start:12px;background:#16a34a;color:#fff;border-radius:999px;padding:1px 10px;font-size:12px;font-weight:700}' +
     '.l{width:230px;flex:none;color:#64748b;font-size:13px}.v{flex:1;font-size:15px;font-weight:600;word-break:break-word;white-space:pre-wrap}.empty .v{color:#cbd5e1;font-weight:400}' +
     'button{flex:none;border:1px solid #cbd5e1;background:#f8fafc;border-radius:8px;width:36px;height:30px;cursor:pointer;font-size:15px}button:hover{background:#e0e7ff;border-color:#818cf8}button.ok{background:#16a34a;color:#fff;border-color:#16a34a}' +
     '@media(max-width:560px){.l{width:110px}}';
   var json = JSON.stringify({ sections: sections }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-  var html = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>הגשה לבנק — ' + escapeHtml(c.name || '') + '</title><style>' + css + '</style></head><body><div class="wrap"><h1>🏦 הגשה לבנק — ' + escapeHtml(c.name || '') + '</h1><div class="subt">לחיצה על 📋 בסוף שורה מעתיקה את הערך. סכומים מועתקים כמספר נקי.</div><div id="app"></div></div><script>(' + render.toString() + ')(' + json + ');<\/script></body></html>';
+  var html = '<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>הגשה לבנק — ' + escapeHtml(c.name || '') + '</title><style>' + css + '</style></head><body><div class="wrap"><h1>🏦 הגשה לבנק — ' + escapeHtml(c.name || '') + '</h1><div class="subt">לחיצה על הערך עצמו (או על 📋) מעתיקה אותו. סכומים מועתקים כמספר נקי.</div><div id="app"></div></div><script>(' + render.toString() + ')(' + json + ');<\/script></body></html>';
   var w = window.open('', '_blank');
   if (!w) { alert('הדפדפן חסם את פתיחת הלשונית. אשר חלונות קופצים לאתר ונסה שוב.'); return; }
   w.document.write(html); w.document.close();
