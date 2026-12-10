@@ -7995,7 +7995,27 @@ function openContactEmailDialog(clientId, contextTitle) {
   const contacts = (state.settings.contacts || []).map(x => ({ id: 'ct-'+x.id, name: x.name, email: x.email, category: x.category || 'איש קשר', company: x.company || '' }));
   const bankers = (state.settings.bankers || []).map(x => ({ id: 'bk-'+x.id, name: x.name, email: x.email, category: 'בנקאי', company: x.bank || '' }));
   const appraisers = (state.settings.appraisers || []).map(x => ({ id: 'ap-'+x.id, name: x.name, email: x.email, category: 'שמאי', company: '' }));
-  const others = contacts.concat(bankers, appraisers).filter(x => x.email);
+  // אנשי הקשר של התיק עצמו (ערבים, אנשי קשר נוספים, מוכרים, קבלן, עורכי דין, בנקאי ושמאי של התיק) — מיד אחרי הלקוח
+  const _caseSeen = new Set(clientRecipients.map(r => String(r.email).toLowerCase()));
+  const _caseAdd = (id, name, email, category, company) => {
+    const e = String(email || '').trim(); if (!e || _caseSeen.has(e.toLowerCase())) return;
+    _caseSeen.add(e.toLowerCase());
+    clientRecipients.push({ id: id, name: name, email: e, category: category, company: company || '' });
+  };
+  try {
+    _cmRecipients(c).forEach(r => {
+      if (r.isClient || /^b\d/.test(r.key)) return;
+      (r.emails || []).forEach((e, i) => _caseAdd('case-' + r.key + '-' + i, r.name || r.label, e, '📁 בתיק · ' + r.label.replace(/\s—\s.*$/, ''), ''));
+    });
+  } catch (e) {}
+  [c.bankerId, c.bankerId2].filter(Boolean).forEach(id => {
+    const b = (state.settings.bankers || []).find(x => x.id === id);
+    if (b) _caseAdd('case-bk-' + id, b.name, b.email, '📁 בתיק · 🏦 בנקאי', b.bank || '');
+  });
+  (state.settings.appraisers || []).filter(a => a.id && (c.sentToAppraiserIds || []).includes(a.id)).forEach(a => {
+    _caseAdd('case-ap-' + a.id, a.name, a.email, '📁 בתיק · שמאי', '');
+  });
+  const others = contacts.concat(bankers, appraisers).filter(x => x.email && !_caseSeen.has(String(x.email).toLowerCase()));
   others.sort((a,b) => (a.name||'').localeCompare(b.name||'', 'he'));
   const all = clientRecipients.concat(others);
   if (!all.length) { alert('אין אנשי קשר עם מייל שמור. הוסף מייל ללקוח או בהגדרות → אנשי קשר / בנקאים / שמאים.'); return; }
@@ -20787,6 +20807,17 @@ function _cmRecipients(c) {
     party(k[1] + 'bl', '⚖️', 'עו"ד קונה', f.buyerLawyer, f.buyerLawyerMobile, f.buyerLawyerPhone, f.buyerLawyerEmail);
     party(k[1] + 'cl', '⚖️', 'עו"ד קבלן', f.contractorLawyer, f.contractorLawyerMobile, f.contractorLawyerPhone, f.contractorLawyerEmail);
   });
+  // איש קשר מהמערכת שנבחר בחיפוש (אנשי קשר / בנקאים / שמאים)
+  const _sk = CM_TO[c.id];
+  if (_sk && _sk.charAt(0) === 'k') { const k = _cmSysContacts().find(x => x.key === _sk); if (k) out.push(k); }
+  return out;
+}
+function _cmSysContacts() {
+  const S = state.settings || {}, out = [];
+  const add = (key, icon, x, extra) => { if (x && (x.phone || x.email)) out.push({ key: key, label: icon + ' ' + (x.name || '') + (extra ? ' (' + extra + ')' : ''), name: x.name || '', phone: x.phone || '', emails: x.email ? [x.email] : [] }); };
+  (S.contacts || []).forEach(x => add('kc' + x.id, '📇', x, [x.category, x.company].filter(Boolean).join(' · ')));
+  (S.bankers || []).forEach(x => add('kb' + x.id, '🏦', x, x.bank || ''));
+  (S.appraisers || []).forEach(x => add('ka' + x.id, '📐', x, 'שמאי'));
   return out;
 }
 // ---- נמען בכל מקום: לפני שליחה ללקוח שואלים למי (רק כשיש ערב/לווה נוסף/איש קשר) ----
@@ -20797,7 +20828,7 @@ function _rFirst(c, fallback) { const R = _rcpt(c); return R.isClient ? fallback
 function _rcptCaseLine(c) {
   const R = _rcpt(c); if (R.isClient) return '';
   if (R.key.charAt(0) === 'g') return 'ערב בתיק — ' + (c.name || '');
-  if (R.key.charAt(0) === 'x' || R.key.charAt(0) === 'p') return 'בנוגע לתיק — ' + (c.name || '');
+  if ('xpk'.indexOf(R.key.charAt(0)) >= 0) return 'בנוגע לתיק — ' + (c.name || '');
   return '';
 }
 function _rcptAddCaseLine(c, text) {
@@ -20906,6 +20937,9 @@ function openClientMessage(clientId, channel, keepTo) {
         ${rcpts.map(r => `<option value="${escapeAttr(r.key)}" ${r.key === R.key ? 'selected' : ''}>${escapeHtml(r.label)}${r.phone ? ' · ' + escapeHtml(r.phone) : ''}</option>`).join('')}
       </select>
       ${rcpts.length === 1 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px">אפשר להוסיף ערבים, אנשי קשר, מוכרים ועורכי דין בעריכת הלקוח</div>' : ''}
+      <input list="cmSysList" placeholder="🔍 או חפש איש קשר מהמערכת (אנשי קשר, בנקאים, שמאים)" style="width:100%;padding:7px 8px;font-size:13px;margin-top:6px;border:1px solid var(--border);border-radius:6px"
+        onchange="(function(v){var k=_cmSysContacts().find(function(x){return x.label+(x.phone?' · '+x.phone:'')===v;});if(k)_cmSetTo('${clientId}',k.key,'${channel}');})(this.value)">
+      <datalist id="cmSysList">${_cmSysContacts().map(k => `<option value="${escapeAttr(k.label + (k.phone ? ' · ' + k.phone : ''))}">`).join('')}</datalist>
     </div>
     <div style="display:flex;gap:10px;margin-bottom:14px">
       ${chBtn('whatsapp', '💬 WhatsApp', hasPhone, '#22c55e')}
