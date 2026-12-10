@@ -20767,6 +20767,26 @@ function _cmRecipients(c) {
     if (!x || !(x.phone || x.email)) return;
     out.push({ key: 'x' + x.id, label: '👥 ' + (x.name || 'איש קשר') + (x.relation ? ' (' + x.relation + ')' : ''), name: x.name || '', phone: x.phone || '', emails: x.email ? [x.email] : [] });
   });
+  // צדדים לעסקה: מוכרים, קבלן ועורכי דין (מפרטי העסקה)
+  const dd = c.dealDetails || {};
+  const party = (key, icon, title, nm, mobile, phone, em) => {
+    const ph = String(mobile || phone || '').split(/[\/,;]/)[0].trim();
+    if (!ph && !em) return;
+    out.push({ key: 'p' + key, label: icon + ' ' + title + (nm ? ' — ' + nm : ''), name: nm || '', phone: ph, emails: em ? [em] : [] });
+  };
+  if (dd.secondHand) {
+    const sh = dd.secondHand;
+    const sellers = Array.isArray(sh.sellers) && sh.sellers.length ? sh.sellers : [{ name: sh.sellerName, phone: sh.sellerPhone, email: sh.sellerEmail }];
+    sellers.forEach((x, i) => { if (x) party('s' + i, '🏠', 'מוכר' + (sellers.length > 1 ? ' ' + (i + 1) : ''), x.name, x.mobile, x.phone, x.email); });
+    party('bl', '⚖️', 'עו"ד קונה', sh.buyerLawyer, sh.buyerLawyerMobile, sh.buyerLawyerPhone, sh.buyerLawyerEmail);
+    party('sl', '⚖️', 'עו"ד מוכר', sh.sellerLawyer, sh.sellerLawyerMobile, sh.sellerLawyerPhone, sh.sellerLawyerEmail);
+  }
+  [['firstHand', 'f'], ['mchirLm', 'm']].forEach(k => {
+    const f = dd[k[0]]; if (!f) return;
+    party(k[1] + 'c', '🏗️', 'קבלן', f.contractor, f.contractorMobile, f.contractorPhone, f.contractorEmail);
+    party(k[1] + 'bl', '⚖️', 'עו"ד קונה', f.buyerLawyer, f.buyerLawyerMobile, f.buyerLawyerPhone, f.buyerLawyerEmail);
+    party(k[1] + 'cl', '⚖️', 'עו"ד קבלן', f.contractorLawyer, f.contractorLawyerMobile, f.contractorLawyerPhone, f.contractorLawyerEmail);
+  });
   return out;
 }
 // ---- נמען בכל מקום: לפני שליחה ללקוח שואלים למי (רק כשיש ערב/לווה נוסף/איש קשר) ----
@@ -20777,7 +20797,7 @@ function _rFirst(c, fallback) { const R = _rcpt(c); return R.isClient ? fallback
 function _rcptCaseLine(c) {
   const R = _rcpt(c); if (R.isClient) return '';
   if (R.key.charAt(0) === 'g') return 'ערב בתיק — ' + (c.name || '');
-  if (R.key.charAt(0) === 'x') return 'בנוגע לתיק — ' + (c.name || '');
+  if (R.key.charAt(0) === 'x' || R.key.charAt(0) === 'p') return 'בנוגע לתיק — ' + (c.name || '');
   return '';
 }
 function _rcptAddCaseLine(c, text) {
@@ -20885,7 +20905,7 @@ function openClientMessage(clientId, channel, keepTo) {
       <select style="width:100%;padding:8px;font-size:14px" onchange="_cmSetTo('${clientId}', this.value, '${channel}')">
         ${rcpts.map(r => `<option value="${escapeAttr(r.key)}" ${r.key === R.key ? 'selected' : ''}>${escapeHtml(r.label)}${r.phone ? ' · ' + escapeHtml(r.phone) : ''}</option>`).join('')}
       </select>
-      ${rcpts.length === 1 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px">אפשר להוסיף ערבים ואנשי קשר נוספים בעריכת הלקוח</div>' : ''}
+      ${rcpts.length === 1 ? '<div style="font-size:11px;color:var(--muted);margin-top:3px">אפשר להוסיף ערבים, אנשי קשר, מוכרים ועורכי דין בעריכת הלקוח</div>' : ''}
     </div>
     <div style="display:flex;gap:10px;margin-bottom:14px">
       ${chBtn('whatsapp', '💬 WhatsApp', hasPhone, '#22c55e')}
