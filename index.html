@@ -16543,7 +16543,7 @@ function collectDealDetails() {
   const getVal = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
   // General tenant details (whenever property is rented)
   const rentedCb = document.getElementById('fIsRented');
-  if (rentedCb && rentedCb.checked) {
+  if (rentedCb && (rentedCb.checked || getVal('fTenantName') || getVal('fTenantPhone') || getVal('fTenantEmail'))) { // נשמר גם כשמבטלים "מושכר" — חוזר כשמסמנים שוב
     dd.tenant = {
       name: getVal('fTenantName'),
       phone: getVal('fTenantPhone'),
@@ -19303,6 +19303,10 @@ function _snapStatuses(c) {
   return { tasks: (c.tasks || []).map(t => Object.assign({}, t)), reqs: (c.requirements || []).map(r => Object.assign({}, r)) };
 }
 function _restoreStatuses(c, snap) {
+  // מחסן: סטטוסים של פריטים שהוסרו (למשל "חוזה שכירות" כשמבטלים מושכר) — חוזרים כשהפריט נוצר שוב
+  c.statusStash = c.statusStash || { tasks: {}, reqs: {} };
+  Object.keys(c.statusStash.tasks).forEach(k => { if (!snap.tasks.some(t => t.stage + '::' + t.title === k)) snap.tasks.push(Object.assign({ id: '_stash' }, c.statusStash.tasks[k])); });
+  Object.keys(c.statusStash.reqs).forEach(k => { if (!snap.reqs.some(r => (r.stage || '') + '::' + r.name === k)) snap.reqs.push(Object.assign({ id: '_stash' }, c.statusStash.reqs[k])); });
   const TK = ['status', 'done', 'doneAt', 'history', 'notRequired', 'customTimestamp', 'reminderAt', 'origTitle', 'emailSentAt', 'notes', 'subTopic'];
   const byT = {};
   snap.tasks.forEach(t => { byT[t.stage + '::' + t.title] = t; if (t.origTitle) byT[t.stage + '::' + t.origTitle] = byT[t.stage + '::' + t.origTitle] || t; });
@@ -19323,10 +19327,15 @@ function _restoreStatuses(c, snap) {
   });
   // מסמכים שכבר התקבלו / סומנו "לא נדרש" ולא נוצרו מחדש — לא נעלמים
   const have = new Set((c.requirements || []).map(r => (r.stage || '') + '::' + r.name));
-  snap.reqs.forEach(o => { if (o.status && o.status !== 'pending' && !have.has((o.stage || '') + '::' + o.name)) c.requirements.push(o); });
+  snap.reqs.forEach(o => { if (o.id !== '_stash' && o.status && o.status !== 'pending' && !have.has((o.stage || '') + '::' + o.name)) c.requirements.push(o); });
+  // מה שלא קיים עכשיו נשמר במחסן; מה שקיים יוצא ממנו
+  const haveR = new Set((c.requirements || []).map(r => (r.stage || '') + '::' + r.name));
+  snap.reqs.forEach(o => { const k = (o.stage || '') + '::' + o.name; if (haveR.has(k)) delete c.statusStash.reqs[k]; else if (o.status && o.status !== 'pending') { const x = Object.assign({}, o); delete x.id; c.statusStash.reqs[k] = x; } });
   // משימות שסומנו בוצע ולא נוצרו מחדש — לא נעלמות
   const haveT = new Set((c.tasks || []).map(t => t.id));
-  snap.tasks.forEach(o => { if ((o.status === 'done' || o.done) && !haveT.has(o.id) && !seenT.has(o.id) && !(c.tasks || []).some(t => t.stage === o.stage && t.title === o.title)) c.tasks.push(o); });
+  snap.tasks.forEach(o => { if (o.id !== '_stash' && (o.status === 'done' || o.done) && !haveT.has(o.id) && !seenT.has(o.id) && !(c.tasks || []).some(t => t.stage === o.stage && t.title === o.title)) c.tasks.push(o); });
+  const haveK = new Set((c.tasks || []).map(t => t.stage + '::' + t.title));
+  snap.tasks.forEach(o => { const k = o.stage + '::' + o.title; if (haveK.has(k)) delete c.statusStash.tasks[k]; else if ((o.status || 'active') !== 'active') { const x = Object.assign({}, o); delete x.id; c.statusStash.tasks[k] = x; } });
 }
 
 function seedAppraisalTasks(client) {
@@ -20851,7 +20860,7 @@ function _cmRecipients(c) {
   });
   // שוכר ואיש קשר לתיאום ביקור
   const _tn = (c.dealDetails || {}).tenant;
-  if (_tn && (_tn.phone || _tn.email)) out.push({ key: 'ptn', label: '🔑 שוכר' + (_tn.name ? ' — ' + _tn.name : ''), name: _tn.name || '', phone: _tn.phone || '', emails: _tn.email ? [_tn.email] : [] });
+  if (c.isRented && _tn && (_tn.phone || _tn.email)) out.push({ key: 'ptn', label: '🔑 שוכר' + (_tn.name ? ' — ' + _tn.name : ''), name: _tn.name || '', phone: _tn.phone || '', emails: _tn.email ? [_tn.email] : [] });
   const _vc = c.visitContact;
   if (_vc && (_vc.phone || _vc.email)) out.push({ key: 'pvc', label: '📍 איש קשר לביקור' + (_vc.name ? ' — ' + _vc.name : ''), name: _vc.name || '', phone: _vc.phone || '', emails: _vc.email ? [_vc.email] : [] });
   // איש קשר מהמערכת שנבחר בחיפוש (אנשי קשר / בנקאים / שמאים)
