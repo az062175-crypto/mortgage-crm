@@ -17364,12 +17364,14 @@ function submitNewClient() {
     });
     // Refresh deal requirements if purposes or isRented changed
     if (purposesChanged || oldIsRented !== !!c.isRented) {
+      const _snap = _snapStatuses(c);
       c.requirements = c.requirements.filter(r => r.section !== 'deal');
       c.tasks = c.tasks.filter(t => t.source !== 'registration' && t.source !== 'deal' && t.source !== 'appraisal-seed');
       seedDealDocsForPurposes(c);
       seedRegistrationDocs(c);
       seedAppraisalTasks(c);
       dedupRequirementsAndTasks(c);
+      _restoreStatuses(c, _snap);
     } else {
       // Refresh registration items separately when only registrationType changed
       const oldRegDocs = c.requirements.filter(r => r.dealType && r.dealType.startsWith('רישום נכס —'));
@@ -17377,11 +17379,13 @@ function submitNewClient() {
       const currentDealType = currentLabel ? ('רישום נכס — ' + currentLabel) : '';
       const hasMatch = oldRegDocs.length > 0 && oldRegDocs[0].dealType === currentDealType;
       if (!hasMatch) {
+        const _snap = _snapStatuses(c);
         c.requirements = c.requirements.filter(r => !(r.dealType && r.dealType.startsWith('רישום נכס —')));
         c.tasks = c.tasks.filter(t => t.source !== 'registration' && t.source !== 'appraisal-seed');
         seedRegistrationDocs(c);
         seedAppraisalTasks(c);
         dedupRequirementsAndTasks(c);
+        _restoreStatuses(c, _snap);
       }
     }
     // Refresh bank-stage tasks if purposes or registration type changed (preserve status of unchanged tasks)
@@ -19290,6 +19294,37 @@ function seedRegistrationDocs(client) {
   reg.client.forEach(name => {
     client.requirements.push({ id: uid(), stage: 'client', section: 'deal', dealType, name, status: 'pending' });
   });
+}
+
+// שמירת סטטוסים בזמן יצירה מחדש של משימות/מסמכים (עריכת לקוח): מה שסומן בוצע/התקבל/לא נדרש נשאר כך
+function _snapStatuses(c) {
+  return { tasks: (c.tasks || []).map(t => Object.assign({}, t)), reqs: (c.requirements || []).map(r => Object.assign({}, r)) };
+}
+function _restoreStatuses(c, snap) {
+  const TK = ['status', 'done', 'doneAt', 'history', 'notRequired', 'customTimestamp', 'reminderAt', 'origTitle', 'emailSentAt', 'notes', 'subTopic'];
+  const byT = {};
+  snap.tasks.forEach(t => { byT[t.stage + '::' + t.title] = t; if (t.origTitle) byT[t.stage + '::' + t.origTitle] = byT[t.stage + '::' + t.origTitle] || t; });
+  const seenT = new Set();
+  (c.tasks || []).forEach(t => {
+    const o = byT[t.stage + '::' + t.title];
+    if (!o || o.id === t.id || seenT.has(o.id)) return;
+    seenT.add(o.id);
+    Object.keys(o).forEach(k => { if (k !== 'id' && k !== 'source' && (TK.indexOf(k) >= 0 || !(k in t))) t[k] = o[k]; });
+    t.createdAt = o.createdAt || t.createdAt;
+  });
+  const byR = {};
+  snap.reqs.forEach(r => { byR[(r.stage || '') + '::' + r.name] = r; });
+  (c.requirements || []).forEach(r => {
+    const o = byR[(r.stage || '') + '::' + r.name];
+    if (!o || o.id === r.id) return;
+    Object.keys(o).forEach(k => { if (k !== 'id') r[k] = o[k]; });
+  });
+  // מסמכים שכבר התקבלו / סומנו "לא נדרש" ולא נוצרו מחדש — לא נעלמים
+  const have = new Set((c.requirements || []).map(r => (r.stage || '') + '::' + r.name));
+  snap.reqs.forEach(o => { if (o.status && o.status !== 'pending' && !have.has((o.stage || '') + '::' + o.name)) c.requirements.push(o); });
+  // משימות שסומנו בוצע ולא נוצרו מחדש — לא נעלמות
+  const haveT = new Set((c.tasks || []).map(t => t.id));
+  snap.tasks.forEach(o => { if ((o.status === 'done' || o.done) && !haveT.has(o.id) && !seenT.has(o.id) && !(c.tasks || []).some(t => t.stage === o.stage && t.title === o.title)) c.tasks.push(o); });
 }
 
 function seedAppraisalTasks(client) {
