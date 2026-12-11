@@ -11675,6 +11675,8 @@ function quickMove(clientId, stageId, adminOverride) {
   }
 }
 
+// חסימת "אישור מנהל" במעבר שלב — כבויה זמנית לבקשת יצחק (11.12.2026). true = מחזיר את החסימה
+var STAGE_ADMIN_GATE = false;
 function openStageOverrideDialog(clientId, targetStage, undoneTitles) {
   const target = stageInfo(targetStage);
   showModal(`
@@ -11683,22 +11685,22 @@ function openStageOverrideDialog(clientId, targetStage, undoneTitles) {
     <ul style="margin:0 0 14px;padding-inline-start:20px;font-size:13px;color:var(--muted)">
       ${undoneTitles.map(t => '<li>'+escapeHtml(t)+'</li>').join('')}
     </ul>
-    <p style="font-size:13px;color:var(--danger);font-weight:600;margin:0 0 12px">⚠️ מעבר דורש אישור מנהל</p>
+    ${STAGE_ADMIN_GATE ? `<p style="font-size:13px;color:var(--danger);font-weight:600;margin:0 0 12px">⚠️ מעבר דורש אישור מנהל</p>
     <div class="form-group">
       <label>הקלד <strong>אישור מנהל</strong> לאישור המעבר</label>
       <input id="adminConfirm" placeholder="אישור מנהל" autocomplete="off">
-    </div>
+    </div>` : `<p style="font-size:13px;color:#b45309;font-weight:600;margin:0 0 12px">⚠️ שים לב — המשימות האלה יישארו פתוחות. אפשר להמשיך.</p>`}
     <div class="modal-actions">
       <button class="btn danger" onclick="submitStageOverride('${clientId}','${targetStage}')">עבור בכל זאת</button>
       <button class="btn secondary" onclick="closeModal()">ביטול</button>
     </div>
   `);
-  setTimeout(()=>document.getElementById('adminConfirm').focus(),50);
+  setTimeout(()=>{ const el = document.getElementById('adminConfirm'); if (el) el.focus(); },50);
 }
 
 function submitStageOverride(clientId, targetStage) {
-  const val = (document.getElementById('adminConfirm').value || '').trim();
-  if (val !== 'אישור מנהל') { alert('לא נכון. הקלד בדיוק: אישור מנהל'); return; }
+  const val = ((document.getElementById('adminConfirm') || {}).value || '').trim();
+  if (STAGE_ADMIN_GATE && val !== 'אישור מנהל') { alert('לא נכון. הקלד בדיוק: אישור מנהל'); return; }
   closeModal();
   quickMove(clientId, targetStage, true);
 }
