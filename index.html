@@ -20800,7 +20800,8 @@ function _cmRecipients(c) {
   };
   if (dd.secondHand) {
     const sh = dd.secondHand;
-    const sellers = Array.isArray(sh.sellers) && sh.sellers.length ? sh.sellers : [{ name: sh.sellerName, phone: sh.sellerPhone, email: sh.sellerEmail }];
+    // המוכר הראשון שמור בשדות sellerName/sellerPhone, מוכרים נוספים ב-sellers
+    const sellers = [{ name: sh.sellerName, mobile: sh.sellerMobile, phone: sh.sellerPhone, email: sh.sellerEmail }].concat(Array.isArray(sh.sellers) ? sh.sellers : []).filter((x, i, arr) => x && (x.name || x.phone || x.mobile || x.email) && arr.findIndex(y => y && (y.name || '') === (x.name || '') && (y.phone || '') === (x.phone || '')) === i);
     sellers.forEach((x, i) => { if (x) party('s' + i, '🏠', 'מוכר' + (sellers.length > 1 ? ' ' + (i + 1) : ''), x.name, x.mobile, x.phone, x.email); });
     party('bl', '⚖️', 'עו"ד קונה', sh.buyerLawyer, sh.buyerLawyerMobile, sh.buyerLawyerPhone, sh.buyerLawyerEmail);
     party('sl', '⚖️', 'עו"ד מוכר', sh.sellerLawyer, sh.sellerLawyerMobile, sh.sellerLawyerPhone, sh.sellerLawyerEmail);
