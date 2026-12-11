@@ -7997,15 +7997,19 @@ function openContactEmailDialog(clientId, contextTitle) {
   const appraisers = (state.settings.appraisers || []).map(x => ({ id: 'ap-'+x.id, name: x.name, email: x.email, category: 'שמאי', company: '' }));
   // אנשי הקשר של התיק עצמו (ערבים, אנשי קשר נוספים, מוכרים, קבלן, עורכי דין, בנקאי ושמאי של התיק) — מיד אחרי הלקוח
   const _caseSeen = new Set(clientRecipients.map(r => String(r.email).toLowerCase()));
-  const _caseAdd = (id, name, email, category, company) => {
-    const e = String(email || '').trim(); if (!e || _caseSeen.has(e.toLowerCase())) return;
+  const _caseAdd = (id, name, email, category, company, phone) => {
+    const e = String(email || '').trim();
+    if (!e) { clientRecipients.push({ id: id, name: name, email: '', noEmail: true, phone: phone || '', category: category, company: company || '' }); return; }
+    if (_caseSeen.has(e.toLowerCase())) return;
     _caseSeen.add(e.toLowerCase());
     clientRecipients.push({ id: id, name: name, email: e, category: category, company: company || '' });
   };
   try {
     _cmRecipients(c).forEach(r => {
       if (r.isClient || /^b\d/.test(r.key)) return;
-      (r.emails || []).forEach((e, i) => _caseAdd('case-' + r.key + '-' + i, r.name || r.label, e, '📁 בתיק · ' + r.label.replace(/\s—\s.*$/, ''), ''));
+      const _cat = '📁 בתיק · ' + r.label.replace(/\s—\s.*$/, '');
+      if (!(r.emails || []).length) _caseAdd('case-' + r.key, r.name || r.label, '', _cat, '', r.phone);
+      (r.emails || []).forEach((e, i) => _caseAdd('case-' + r.key + '-' + i, r.name || r.label, e, _cat, ''));
     });
   } catch (e) {}
   [c.bankerId, c.bankerId2].filter(Boolean).forEach(id => {
@@ -8027,8 +8031,8 @@ function openContactEmailDialog(clientId, contextTitle) {
       <div id="contactEmailList" style="max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:6px">
         ${all.map(r => `
           <label class="ct-em-row" data-name="${escapeAttr((r.name||'').toLowerCase())}" data-cat="${escapeAttr((r.category||'').toLowerCase())}" style="display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px" onmouseover="this.style.background='#eef2ff'" onmouseout="this.style.background=''">
-            <input type="checkbox" class="ctEmailChk" data-email="${escapeAttr(r.email)}" data-name="${escapeAttr(r.name||'')}" data-is-client="${r.isClient?'1':'0'}" style="width:16px;height:16px;accent-color:var(--accent)">
-            <span><strong>${escapeHtml(r.name||'')}</strong> · <span style="color:var(--muted);font-size:11px">${escapeHtml(r.category||'')}${r.company?' · '+escapeHtml(r.company):''}</span> · <span style="color:var(--accent);font-size:11px">${escapeHtml(r.email)}</span></span>
+            <input type="checkbox" class="ctEmailChk" data-email="${escapeAttr(r.email)}" data-name="${escapeAttr(r.name||'')}" data-is-client="${r.isClient?'1':'0'}" ${r.noEmail ? 'disabled title="אין מייל שמור — הוסף בעריכת הלקוח"' : ''} style="width:16px;height:16px;accent-color:var(--accent)">
+            <span><strong>${escapeHtml(r.name||'')}</strong> · <span style="color:var(--muted);font-size:11px">${escapeHtml(r.category||'')}${r.company?' · '+escapeHtml(r.company):''}</span> · ${r.noEmail ? `<span style="color:#b45309;font-size:11px">אין מייל שמור${r.phone ? ' · 📞 ' + escapeHtml(r.phone) : ''}</span>` : `<span style="color:var(--accent);font-size:11px">${escapeHtml(r.email)}</span>`}</span>
           </label>
         `).join('')}
       </div>
@@ -20807,6 +20811,11 @@ function _cmRecipients(c) {
     party(k[1] + 'bl', '⚖️', 'עו"ד קונה', f.buyerLawyer, f.buyerLawyerMobile, f.buyerLawyerPhone, f.buyerLawyerEmail);
     party(k[1] + 'cl', '⚖️', 'עו"ד קבלן', f.contractorLawyer, f.contractorLawyerMobile, f.contractorLawyerPhone, f.contractorLawyerEmail);
   });
+  // שוכר ואיש קשר לתיאום ביקור
+  const _tn = (c.dealDetails || {}).tenant;
+  if (_tn && (_tn.phone || _tn.email)) out.push({ key: 'ptn', label: '🔑 שוכר' + (_tn.name ? ' — ' + _tn.name : ''), name: _tn.name || '', phone: _tn.phone || '', emails: _tn.email ? [_tn.email] : [] });
+  const _vc = c.visitContact;
+  if (_vc && (_vc.phone || _vc.email)) out.push({ key: 'pvc', label: '📍 איש קשר לביקור' + (_vc.name ? ' — ' + _vc.name : ''), name: _vc.name || '', phone: _vc.phone || '', emails: _vc.email ? [_vc.email] : [] });
   // איש קשר מהמערכת שנבחר בחיפוש (אנשי קשר / בנקאים / שמאים)
   const _sk = CM_TO[c.id];
   if (_sk && _sk.charAt(0) === 'k') { const k = _cmSysContacts().find(x => x.key === _sk); if (k) out.push(k); }
