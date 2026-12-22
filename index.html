@@ -26080,20 +26080,6 @@ async function portalSyncAll() {
     try { await portalPush(tc, true); delete tc._portalPending; sw = true; } catch (e) {}
   }
   if (sw) save();
-  if (!PORTAL.orphanSwept) { PORTAL.orphanSwept = true; try { await portalSweepOrphans(); } catch (e) { PORTAL.orphanSwept = false; } }
-}
-// Links left on the server for clients deleted for good (or old links replaced by a new one): turn them off.
-// Rows touched in the last 24h are skipped, so a client just created on another device is never hit.
-async function portalSweepOrphans() {
-  var r = await portalFetch('/rest/v1/client_portal?select=token,client_id,updated_at,dis:data->disabled');
-  var rows = await r.json();
-  var known = {}; state.clients.concat(state.trash || []).forEach(function (c) { if (c.portalToken) known[c.portalToken] = 1; });
-  var cutoff = Date.now() - 24 * 3600 * 1000;
-  var dead = rows.filter(function (x) { return !known[x.token] && x.dis !== true && new Date(x.updated_at).getTime() < cutoff; });
-  for (var i = 0; i < dead.length; i++) {
-    try { await portalFetch('/rest/v1/rpc/portal_publish', { method: 'POST', body: JSON.stringify({ p_token: dead[i].token, p_client: dead[i].client_id, p_data: { v: 1, disabled: true } }) }); } catch (e) {}
-  }
-  return dead.length;
 }
 function portalSchedule() { clearTimeout(PORTAL.timer); PORTAL.timer = setTimeout(portalSyncAll, 800); }
 
