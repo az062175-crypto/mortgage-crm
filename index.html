@@ -6706,7 +6706,7 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
     _push(t.title);
   });
   const attachedUniq = _attachedNames;
-  const attachedLines = attachedUniq.length ? attachedUniq.map(n => '* ' + n).join('\n') : '(אין מסמכים מסומנים)';
+  const attachedLines = attachedUniq.length ? attachedUniq.map(n => '☐  ' + n).join('\n') : '(אין מסמכים מסומנים)';
   // Template-based subject + body — placeholders replaced from client data.
   const _bankSuffix = b.bank ? ' עבור בנק ' + b.bank : '';
   const _addressSuffix = shortAddress ? ' · ' + shortAddress : '';
@@ -6828,7 +6828,7 @@ function _updateAppraiserYouWord(appraiserId) {
   } catch (e) { console.warn('appraiser you-word update failed', e); }
 }
 
-function openGmailCompose(clientId) {
+async function openGmailCompose(clientId) {
   const appraiserId = (document.querySelector('input[name="sendAppraiser"]:checked') || {}).value;
   if (!appraiserId) { alert('בחר שמאי'); return; }
   const a = state.settings.appraisers.find(x => x.id === appraiserId);
@@ -6844,6 +6844,20 @@ function openGmailCompose(clientId) {
   if (!c.sentToAppraiserIds.includes(appraiserId)) c.sentToAppraiserIds.push(appraiserId);
   logCommunication(clientId, 'email', { to: a.email, subject, body, recipient: 'appraiser', appraiserName: a.name });
   save();
+  // טיוטה מעוצבת כמו במייל לעו"ד: שורות המסמכים (☐ / *) מקבלות משבצת כתומה
+  if (a.email) {
+    try {
+      const btn = (typeof event !== 'undefined' && event && event.target) ? event.target.closest('button') : null;
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ יוצר טיוטה ב־Gmail...'; }
+      const styledSrc = body.split('\n').map(l => /^\s*(☐|\*\s)/.test(l) && !/^\*[^*]+\*$/.test(l.trim()) ? '• ' + l.replace(/^\s*(☐|\*)\s*/, '') : l).join('\n');
+      const draftResp = await gmailCreateDraft({ to: a.email, subject, htmlBody: buildStyledEmailHtml(styledSrc, 'seller') });
+      const msgId = draftResp && draftResp.message && draftResp.message.id;
+      window.open(msgId ? 'https://mail.google.com/mail/u/0/#drafts/' + msgId : 'https://mail.google.com/mail/u/0/#drafts', '_blank');
+      closeModal();
+      renderClientDetail();
+      return;
+    } catch (err) { console.error('Gmail API (שמאי):', err); }
+  }
   showModal(`
     <h2 class="modal-title">📧 מוכן לפתיחה ב־Gmail</h2>
     <p style="margin:0 0 12px">לחץ על הכפתור כדי לפתוח את Gmail עם הטיוטה:</p>
