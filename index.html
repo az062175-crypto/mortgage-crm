@@ -6684,6 +6684,17 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
     _push(n);
     if (_isReferralForm(n)) _referralAlreadyAdded = true;
   });
+  // רק מסמכים שבנוהל השמאות (לפי סוג רישום + מטרת העסקה) — לא כל מסמך עסקה שהתקבל
+  const _procReg = state.settings.appraisalTasksByReg || DEFAULT_DATA.settings.appraisalTasksByReg || {};
+  const _procPurposes = (c.purposes && c.purposes.length) ? c.purposes : (c.purpose ? [c.purpose] : []);
+  const _procRegTypes = (c.registrationType && _procReg[c.registrationType]) ? [c.registrationType] : Object.keys(_procReg);
+  const _procNames = new Set();
+  _procRegTypes.forEach(rt => {
+    _procPurposes.forEach(p => ((_procReg[rt] || {})[p] || []).forEach(n => _procNames.add(_norm(n))));
+    const rd = (typeof REGISTRATION_DOCS !== 'undefined') && REGISTRATION_DOCS[rt];
+    if (rd) [].concat(rd.client || [], rd.appraisal || []).forEach(n => _procNames.add(_norm(n)));
+  });
+  const _inProc = n => _procNames.has(_norm(n));
   // 1. Documents the user explicitly marked as collected (requirements)
   (c.requirements || []).forEach(r => {
     if (!r || !r.name) return;
@@ -6692,6 +6703,7 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
     const st = r.status || 'pending';
     if (st !== 'provided' && st !== 'received' && st !== 'done') return;
     if (_referralAlreadyAdded && _isReferralForm(r.name)) return; // covered by alwaysAttached
+    if (!_inProc(r.name)) return;
     _push(r.name);
   });
   // 2. Appraisal-stage DOCUMENT tasks the user marked done (e.g. per-registration docs seeded by appraisalTasksByReg)
@@ -6703,6 +6715,7 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
     if (_referralAlreadyAdded && _isReferralForm(t.title)) return; // covered by alwaysAttached
     if (_POST_SEND_TITLES.has(t.title)) return;
     if (t.title.indexOf('איש קשר לתיאום ביקור') === 0) return;
+    if (!_inProc(t.title)) return;
     _push(t.title);
   });
   const attachedUniq = _attachedNames;
@@ -6850,7 +6863,7 @@ async function openGmailCompose(clientId) {
       const btn = (typeof event !== 'undefined' && event && event.target) ? event.target.closest('button') : null;
       if (btn) { btn.disabled = true; btn.textContent = '⏳ יוצר טיוטה ב־Gmail...'; }
       const styledSrc = body.split('\n').map(l => /^\s*(☐|\*\s)/.test(l) && !/^\*[^*]+\*$/.test(l.trim()) ? '• ' + l.replace(/^\s*(☐|\*)\s*/, '') : l).join('\n');
-      const draftResp = await gmailCreateDraft({ to: a.email, subject, htmlBody: buildStyledEmailHtml(styledSrc, 'seller') });
+      const draftResp = await gmailCreateDraft({ to: a.email, subject, htmlBody: buildStyledEmailHtml(styledSrc, 'seller', { keepDividers: true }) });
       const msgId = draftResp && draftResp.message && draftResp.message.id;
       window.open(msgId ? 'https://mail.google.com/mail/u/0/#drafts/' + msgId : 'https://mail.google.com/mail/u/0/#drafts', '_blank');
       closeModal();
@@ -18777,7 +18790,8 @@ async function gmailCreateDraftWithAttachments({ to, cc, subject, bodyText, atta
 }
 
 // Build a beautifully styled HTML email body from plain text with markers
-function buildStyledEmailHtml(bodyText, type) {
+function buildStyledEmailHtml(bodyText, type, opts) {
+  opts = opts || {};
   const theme = type === 'seller'
     ? { primary: '#c2410c', accent: '#f97316', bg: '#fff7ed', border: '#fed7aa', bullet: '#ea580c' }
     : { primary: '#166534', accent: '#22c55e', bg: '#f0fdf4', border: '#bbf7d0', bullet: '#16a34a' };
@@ -18795,7 +18809,8 @@ function buildStyledEmailHtml(bodyText, type) {
     }
     // Skip divider lines — sections are visually separated by the header design
     else if (/^[━─═▬-]{4,}$/.test(trimmed)) {
-      // no output
+      // no output — unless the caller wants the template's divider lines kept (מייל לשמאי)
+      if (opts.keepDividers) parts.push(`<div style="${BASE};padding:2px 0;line-height:1.4;color:#9ca3af">${escapeHtml(trimmed)}</div>`);
     }
     // Bullet — colored bullet with more spacing
     else if (line.startsWith('•')) {
