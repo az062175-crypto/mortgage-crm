@@ -6591,10 +6591,19 @@ function proceedToAppraiserDialog(clientId) {
   showAppraiserDialogWithBanker(clientId, bankerId);
 }
 
+// שם הבנק במייל לשמאי. כלל: פאג"י נכתב "הבינלאומי (פאג"י)"
+function _apprBankLabel(bank) {
+  const v = String(bank || '').trim();
+  if (!v) return '';
+  if (/^פאג["״']?י$/.test(v) || v.indexOf('הבינלאומי') === 0) return 'הבינלאומי (פאג"י)';
+  return v;
+}
+
 function showAppraiserDialogWithBanker(clientId, bankerId) {
   const c = state.clients.find(x => x.id === clientId);
   const b = state.settings.bankers.find(x => x.id === bankerId);
-  const bankerLine = `${b.name}${b.email?' · '+b.email:''}${b.branch?' · סניף '+b.branch:''}`;
+  const _apprBank = _apprBankLabel(b.bank);
+  const bankerLine = `${b.name}${_apprBank?' · '+_apprBank:''}${b.email?' · '+b.email:''}${b.branch?' · סניף '+b.branch:''}`;
   // Build contact candidates — user picks which one(s) appear in the email body.
   const tenant = c.dealDetails && c.dealDetails.tenant;
   const purposesArrEarly = c.purposes && c.purposes.length ? c.purposes : (c.purpose ? [c.purpose] : []);
@@ -6721,7 +6730,7 @@ function showAppraiserDialogWithBanker(clientId, bankerId) {
   const attachedUniq = _attachedNames;
   const attachedLines = attachedUniq.length ? attachedUniq.map(n => '☐  ' + n).join('\n') : '(אין מסמכים מסומנים)';
   // Template-based subject + body — placeholders replaced from client data.
-  const _bankSuffix = b.bank ? ' עבור בנק ' + b.bank : '';
+  const _bankSuffix = _apprBank ? ' עבור בנק ' + _apprBank : '';
   const _addressSuffix = shortAddress ? ' · ' + shortAddress : '';
   const _contactRoleSuffix = contactRole ? ' (' + contactRole + ')' : '';
   const _contactPhoneSuffix = contactPhone ? ' · ' + contactPhone : '';
