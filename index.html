@@ -3082,6 +3082,14 @@ let currentClientId = null;
 let clientFilter = { search: '', stages: [], reqFilter: 'all', bankerId: '' };
 let tasksFilter = { tab: 'my', status: 'active', bankerId: '', bankerIds: [], stage: '', search: '', clientId: '', clientIds: [], missingDocs: false, itemTitle: '' };
 
+// המסך שהכתובת ביקשה (כרטיסייה חדשה / רענון) — נקרא לפני ש-switchTab מעדכן את הכתובת
+function _viewFromHash() { const m = location.hash.match(/^#v=([a-z]+)(?::([\w-]+))?$/); return m ? { tab: m[1], clientId: m[2] || null } : null; }
+var _BOOT_VIEW = _viewFromHash();
+function _setViewHash(tab) {
+  if (location.hash && location.hash.indexOf('#v=') !== 0) return; // לא נוגעים בכתובות אחרות (קישורי התחברות וכו')
+  const h = '#v=' + tab + (tab === 'detail' && currentClientId ? ':' + currentClientId : '');
+  try { history.replaceState(history.state, '', location.pathname + location.search + h); } catch (e) {}
+}
 function switchTab(tab) {
   currentTab = tab;
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -3110,6 +3118,7 @@ function switchTab(tab) {
   renderKanban();
   // Persist current tab + client so refresh keeps user in place
   try { localStorage.setItem('mortgage_crm_lastView', JSON.stringify({ tab, clientId: currentClientId || null })); } catch(e) {}
+  _setViewHash(tab);
 }
 
 let selectedStageFilter = null;
@@ -24394,7 +24403,7 @@ if (!storageAvailable) showStorageBanner();
 // Restore last view (tab + client) from previous session
 (function restoreLastView(){
   try {
-    const raw = localStorage.getItem('mortgage_crm_lastView');
+    const raw = _BOOT_VIEW ? JSON.stringify(_BOOT_VIEW) : localStorage.getItem('mortgage_crm_lastView');
     if (!raw) { switchTab('dashboard'); return; }
     const v = JSON.parse(raw);
     if (v.tab === 'detail' && v.clientId) {
@@ -25607,7 +25616,7 @@ async function sbStart(source){
   if (!err) {
     renderKanban();
     try {
-      var _lv = JSON.parse(localStorage.getItem('mortgage_crm_lastView')||'null');
+      var _lv = _viewFromHash() || _BOOT_VIEW || JSON.parse(localStorage.getItem('mortgage_crm_lastView')||'null');
       if (_lv && _lv.tab === 'detail' && _lv.clientId && state.clients.some(function(c){return c.id===_lv.clientId})) {
         currentClientId = _lv.clientId;
         switchTab('detail');
@@ -27665,6 +27674,122 @@ function _waSafeUrl(url) {
     requestAnimationFrame(function () { queued = false; decorate(); });
   }).observe(document.body, { childList: true, subtree: true });
   decorate();
+})();
+</script>
+<script>
+// ===== כמה כרטיסיות פתוחות: כל שמירה באחת נטענת מיד בשאר, כדי שאף כרטיסייה לא תדרוס את חברתה =====
+(function () {
+  var timer = null, renderLater = false, staleEdit = false;
+  var typing = function () { var a = document.activeElement; return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !/^(checkbox|radio|button)$/.test(a.type) && a.value); };
+  function render() {
+    if (typing()) { renderLater = true; return; } // לא מוחקים טקסט שמוקלד עכשיו
+    renderLater = false;
+    if (currentTab === 'detail' && !state.clients.some(function (c) { return c.id === currentClientId; })) switchTab('dashboard');
+    else if (currentTab === 'control' && typeof renderControlBoard === 'function') { try { renderControlBoard(); } catch (e) {} renderKanban(); }
+    else sbRenderAfterSync();
+  }
+  document.addEventListener('focusout', function () { if (renderLater) setTimeout(function () { if (renderLater) render(); }, 200); });
+
+  function banner() {
+    var mc = document.getElementById('modalContent');
+    if (!mc || document.getElementById('staleTabBanner')) return;
+    var d = document.createElement('div');
+    d.id = 'staleTabBanner';
+    d.style.cssText = 'background:#fee2e2;color:#7f1d1d;border:2px solid #ef4444;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-weight:700;font-size:13px';
+    d.textContent = '⚠️ התיק הזה השתנה בכרטיסייה אחרת. סגור ופתח מחדש כדי לעבוד על הנתונים העדכניים.';
+    mc.prepend(d);
+    d.scrollIntoView({ block: 'nearest' });
+  }
+
+  function adopt() {
+    var st, rec;
+    try {
+      st = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      rec = JSON.parse(localStorage.getItem(SB_SYNC_KEY) || 'null');
+    } catch (e) { return; }
+    if (!st || !Array.isArray(st.clients)) return;
+    var count = function (x) { return (x.clients || []).length + (x.trash || []).length; };
+    if (count(state) - count(st) >= 5) return; // רשת ביטחון: לא מאבדים לקוחות בבת אחת
+    var openId = _isModalOpen() ? (editingClientId || currentClientId) : null;
+    var before = openId && JSON.stringify(state.clients.find(function (c) { return c.id === openId; }));
+    // לקוח שלא השתנה נשאר אותו אובייקט (פעולות שרצות ברקע לא מתנתקות ממנו)
+    var old = {};
+    (state.clients || []).concat(state.trash || []).forEach(function (c) { if (c && c.id) old[c.id] = c; });
+    var keep = function (n) { var o = n && old[n.id]; return o && JSON.stringify(o) === JSON.stringify(n) ? o : n; };
+    st.clients = st.clients.map(keep);
+    if (Array.isArray(st.trash)) st.trash = st.trash.map(keep);
+    state = st;
+    if (rec && rec.snap) { SB_SYNC.cur = rec.cur || {}; SB_SYNC.snap = rec.snap; }
+    _lastStoredCount = count(state);
+    _seedClientSnapshot();
+    if (openId && before !== JSON.stringify(state.clients.find(function (c) { return c.id === openId; }))) {
+      if (editingClientId === openId) staleEdit = true;
+      banner();
+    }
+    render();
+  }
+  window.addEventListener('storage', function (e) {
+    if (e.key !== STORAGE_KEY && e.key !== SB_SYNC_KEY) return;
+    clearTimeout(timer); timer = setTimeout(adopt, 60);
+  });
+
+  // טופס "ערוך" שנפתח לפני שינוי בכרטיסייה אחרת — לא שומרים בלי לשאול
+  var origClose = window.closeModal;
+  window.closeModal = function () { staleEdit = false; return origClose.apply(this, arguments); };
+  var origSubmit = window.submitNewClient;
+  window.submitNewClient = function () {
+    if (staleEdit && editingClientId && !confirm('התיק השתנה בכרטיסייה אחרת מאז שפתחת את החלון.\nשמירה עכשיו תדרוס את השינויים שם.\n\nלשמור בכל זאת?')) return;
+    staleEdit = false;
+    return origSubmit.apply(this, arguments);
+  };
+
+  // ===== פתיחה בכרטיסייה חדשה: Ctrl+לחיצה / לחיצה על הגלגלת / לחיצה ימנית =====
+  function viewOf(t) {
+    for (var el = t; el && el.getAttribute; el = el.parentElement) {
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return null;
+      var tab = el.getAttribute('data-tab');
+      if (tab) return tab;
+      var code = el.getAttribute('onclick');
+      if (code) {
+        var c = code.match(/openClient\('([\w-]+)'\)/);
+        if (c) return 'detail:' + c[1];
+        var s = code.match(/switchTab\('(\w+)'\)/);
+        return s && s[1] !== 'detail' ? s[1] : null;
+      }
+      if (el.tagName === 'BUTTON' || el.tagName === 'A') return null;
+    }
+    return null;
+  }
+  var url = function (v) { return location.origin + location.pathname + location.search + '#v=' + v; };
+  var openTab = function (v) { window.open(url(v), '_blank', 'noopener'); };
+  var menu = null;
+  var hide = function () { if (menu) { menu.remove(); menu = null; } };
+  function stop(e) { e.preventDefault(); e.stopImmediatePropagation(); }
+  window.addEventListener('click', function (e) {
+    hide();
+    if (!(e.ctrlKey || e.metaKey)) return;
+    var v = viewOf(e.target); if (v) { stop(e); openTab(v); }
+  }, true);
+  window.addEventListener('mousedown', function (e) { if (e.button === 1 && viewOf(e.target)) e.preventDefault(); }, true);
+  window.addEventListener('auxclick', function (e) {
+    if (e.button !== 1) return;
+    var v = viewOf(e.target); if (v) { stop(e); openTab(v); }
+  }, true);
+  window.addEventListener('contextmenu', function (e) {
+    hide();
+    var v = viewOf(e.target); if (!v) return;
+    stop(e);
+    menu = document.createElement('a');
+    menu.href = url(v); menu.target = '_blank'; menu.rel = 'noopener';
+    menu.textContent = '↗ פתח בכרטיסייה חדשה';
+    menu.style.cssText = 'position:fixed;z-index:200001;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:10px;padding:10px 16px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-weight:700;font-size:14px;text-decoration:none;direction:rtl;white-space:nowrap';
+    document.body.appendChild(menu);
+    menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
+    menu.addEventListener('click', function () { setTimeout(hide, 0); });
+  }, true);
+  window.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+  window.addEventListener('scroll', hide, true);
 })();
 </script>
 </body>
