@@ -136,6 +136,11 @@
   .client-detail-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
   .client-name { font-size: 24px; font-weight: 700; margin: 0; }
   .client-sub { color: var(--muted); font-size: 14px; margin-top: 4px; }
+  /* טבלת אחוזי הביצוע לצד כרטיסי הלווים */
+  .hdr-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin: 8px 0; }
+  .hdr-row > .client-sub { flex: 0 1 auto; margin-top: 0 !important; }
+  .hdr-progress { flex: 1 1 400px; max-width: 560px; display: flex; }
+  .hdr-progress > div { flex: 1; margin: 0 !important; }
   .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   .badge { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: #eef2ff; color: var(--accent); }
   .timers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
@@ -5954,7 +5959,7 @@ function borrowerCardsHtml(c) {
   const colors = [['#eff6ff', '#bfdbfe', '#1d4ed8'], ['#fdf2f8', '#fbcfe8', '#be185d'], ['#f8fafc', '#e2e8f0', '#334155']];
   const copy = v => `<a href="#" data-copy="${escapeAttr(v)}" onclick="event.preventDefault();event.stopPropagation();_copyHeaderValue(this)" title="לחץ להעתקה" style="color:var(--accent);font-weight:700;text-decoration:underline dotted;cursor:pointer" dir="ltr">${escapeHtml(v)}</a>`;
   const line = (label, html) => `<div style="display:flex;gap:6px;align-items:baseline"><span style="color:var(--muted);font-size:12px;min-width:52px">${label}</span><span style="color:#0f172a;font-size:13px">${html}</span></div>`;
-  return `<div class="client-sub" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">` + list.map((b, i) => {
+  return `<div class="client-sub" style="display:flex;flex-wrap:wrap;gap:8px">` + list.map((b, i) => {
     const col = colors[Math.min(i, 2)];
     const phone = String(b.phone || (i === 0 ? c.phone : '') || '').trim();
     const id = String(b.idNumber || (i === 0 ? c.idNumber : '') || '').trim();
@@ -5963,7 +5968,7 @@ function borrowerCardsHtml(c) {
     const jobsHtml = jobs.length
       ? jobs.map(j => `<div><b>${escapeHtml(j.type || '')}</b>${j.employer ? ' · ' + escapeHtml(j.employer) : ''}</div>`).join('')
       : escapeHtml(b.employmentType || '—');
-    return `<div style="flex:1 1 230px;max-width:340px;background:${col[0]};border:1px solid ${col[1]};border-radius:10px;padding:8px 12px;text-align:start">
+    return `<div style="flex:1 1 230px;max-width:280px;background:${col[0]};border:1px solid ${col[1]};border-radius:10px;padding:8px 12px;text-align:start">
       <div style="font-weight:800;color:${col[2]};font-size:13px;margin-bottom:4px">${escapeHtml(b.role || (i ? 'לווה ' + (i + 1) : 'לווה'))} · <span style="color:#0f172a">${escapeHtml(b.name || '—')}</span></div>
       ${line('📞 נייד', phone ? copy(phone) + ` <a href="tel:${escapeAttr(phone.replace(/[^0-9+]/g, ''))}" title="חייג" style="text-decoration:none;margin-inline-start:4px">📲</a>` : '—')}
       ${line('🪪 ת.ז', id ? copy(id) : '—')}
@@ -5986,7 +5991,7 @@ function renderClientDetail() {
     </div>
     <div class="panel" style="position:sticky;top:170px;z-index:70;background:var(--panel);box-shadow:0 4px 12px rgba(15,23,42,0.08)">
       <div class="client-detail-header">
-        <div>
+        <div style="flex:1 1 auto;min-width:0">
           <h1 class="client-name" style="display:flex;align-items:center;gap:10px">
             <button onclick="openCustomTaskModal('${c.id}')" title="הוסף משימה ללקוח" style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;font-size:18px;border:none;cursor:pointer;line-height:1">+</button>
             <a href="#" onclick="event.preventDefault();openEditModal('${c.id}')" title="עריכת לקוח" style="color:inherit;text-decoration:none;cursor:pointer">${escapeHtml(c.name)}</a>
@@ -5997,8 +6002,10 @@ function renderClientDetail() {
             })()}
             ${typeof portalHeaderButton === 'function' ? portalHeaderButton(c) : ''}
           </h1>
-          ${borrowerCardsHtml(c)}
-          ${typeof portalProgressWidget === 'function' ? portalProgressWidget(c) : ''}
+          <div class="hdr-row">
+            ${borrowerCardsHtml(c)}
+            ${typeof portalProgressWidget === 'function' ? `<div class="hdr-progress">${portalProgressWidget(c)}</div>` : ''}
+          </div>
           <div class="badges">
             <span class="badge">${escapeHtml(c.purpose||'לא הוגדר')}</span>
             <span class="badge">${escapeHtml(c.employmentType)}</span>
@@ -6036,8 +6043,8 @@ function renderClientDetail() {
             })()}
           </div>
         </div>
-        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;flex:0 100 auto;min-width:min(320px,100%)">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
             <button class="btn secondary small" onclick="openClientMessage('${c.id}')" title="שליחת הודעה ללקוח — WhatsApp או מייל, כולל דרישת תשלום" style="background:#dcfce7;border-color:#22c55e;color:#14532d">✉️ הודעה ללקוח</button>
             <button class="btn secondary small" onclick="openMissingFieldsPopup('${c.id}')" title="הצג את כל השדות שעדיין לא מולאו — מילוי מהיר בלי לפתוח עריכה" style="background:#fef3c7;border-color:#fbbf24;color:#78350f">❓ מה חסר?${(() => { const n = getMissingClientFields(c).length; return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
             <button class="btn secondary small" onclick="openOpenItemsPopup('${c.id}')" title="הצג את כל המשימות והמסמכים הפתוחים בתיק" style="background:#dbeafe;border-color:#3b82f6;color:#1e40af">📋 מה פתוח?${(() => { const n = getOpenItemsCount(c); return n ? ' <span style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;font-size:11px">'+n+'</span>' : ''; })()}</button>
