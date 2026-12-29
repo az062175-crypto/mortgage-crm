@@ -5942,6 +5942,36 @@ function renderTaskAlertsSubTab() {
   `;
 }
 
+// כותרת התיק: כרטיס נפרד לכל לווה — נייד, ת"ז (לחיצה מעתיקה), סוג הכנסה ומקומות עבודה
+function _copyHeaderValue(el) {
+  const v = el.getAttribute('data-copy'), txt = el.textContent;
+  const done = () => { el.textContent = '✓ הועתק'; setTimeout(() => { el.textContent = txt; }, 1100); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, () => prompt('העתק:', v));
+  else prompt('העתק:', v);
+}
+function borrowerCardsHtml(c) {
+  const list = (c.borrowers && c.borrowers.length) ? c.borrowers : [{ name: c.name, idNumber: c.idNumber, phone: c.phone, employmentType: c.employmentType }];
+  const colors = [['#eff6ff', '#bfdbfe', '#1d4ed8'], ['#fdf2f8', '#fbcfe8', '#be185d'], ['#f8fafc', '#e2e8f0', '#334155']];
+  const copy = v => `<a href="#" data-copy="${escapeAttr(v)}" onclick="event.preventDefault();event.stopPropagation();_copyHeaderValue(this)" title="לחץ להעתקה" style="color:var(--accent);font-weight:700;text-decoration:underline dotted;cursor:pointer" dir="ltr">${escapeHtml(v)}</a>`;
+  const line = (label, html) => `<div style="display:flex;gap:6px;align-items:baseline"><span style="color:var(--muted);font-size:12px;min-width:52px">${label}</span><span style="color:#0f172a;font-size:13px">${html}</span></div>`;
+  return `<div class="client-sub" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">` + list.map((b, i) => {
+    const col = colors[Math.min(i, 2)];
+    const phone = String(b.phone || (i === 0 ? c.phone : '') || '').trim();
+    const id = String(b.idNumber || (i === 0 ? c.idNumber : '') || '').trim();
+    let jobs = [];
+    try { jobs = _jobsForPerson(b); } catch (e) {}
+    const jobsHtml = jobs.length
+      ? jobs.map(j => `<div><b>${escapeHtml(j.type || '')}</b>${j.employer ? ' · ' + escapeHtml(j.employer) : ''}</div>`).join('')
+      : escapeHtml(b.employmentType || '—');
+    return `<div style="flex:1 1 230px;max-width:340px;background:${col[0]};border:1px solid ${col[1]};border-radius:10px;padding:8px 12px;text-align:start">
+      <div style="font-weight:800;color:${col[2]};font-size:13px;margin-bottom:4px">${escapeHtml(b.role || (i ? 'לווה ' + (i + 1) : 'לווה'))} · <span style="color:#0f172a">${escapeHtml(b.name || '—')}</span></div>
+      ${line('📞 נייד', phone ? copy(phone) + ` <a href="tel:${escapeAttr(phone.replace(/[^0-9+]/g, ''))}" title="חייג" style="text-decoration:none;margin-inline-start:4px">📲</a>` : '—')}
+      ${line('🪪 ת.ז', id ? copy(id) : '—')}
+      ${line('💼 עבודה', jobsHtml)}
+    </div>`;
+  }).join('') + `</div>`;
+}
+
 function renderClientDetail() {
   const el = document.getElementById('tabDetail');
   const c = state.clients.find(x => x.id === currentClientId);
@@ -5967,7 +5997,7 @@ function renderClientDetail() {
             })()}
             ${typeof portalHeaderButton === 'function' ? portalHeaderButton(c) : ''}
           </h1>
-          <div class="client-sub">${(c.borrowers||[]).map(b => `<span style="margin-inline-end:12px"><strong>${escapeHtml(b.role||'לווה')}:</strong> ${escapeHtml(b.name||'—')} · ת.ז ${escapeHtml(b.idNumber||'—')} · ${escapeHtml(b.employmentType||'—')}</span>`).join('')} · 📞 ${escapeHtml(c.phone||'—')}</div>
+          ${borrowerCardsHtml(c)}
           ${typeof portalProgressWidget === 'function' ? portalProgressWidget(c) : ''}
           <div class="badges">
             <span class="badge">${escapeHtml(c.purpose||'לא הוגדר')}</span>
