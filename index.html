@@ -27792,5 +27792,163 @@ function _waSafeUrl(url) {
   window.addEventListener('scroll', hide, true);
 })();
 </script>
+<script>
+// ===== מחשב + טלפון על אותו תיק: מיזוג שדה-שדה במקום "הרשומה האחרונה מנצחת" =====
+// "בסיס" = איך נראתה הרשומה בפעם האחרונה שהמכשיר והענן הסכימו עליה. כך יודעים מי שינה מה:
+// שדה ששיניתי כאן — נשאר שלי. שדה שלא נגעתי בו — נלקח מהענן.
+(function () {
+  if (typeof sbResolve !== 'function' || typeof sbPushLocal !== 'function') return;
+  var TABLES = ['clients', 'items', 'contacts', 'settings'];
+  var DIRTY_KEY = 'mortgage-crm-dirty-base';
+  var BASE = { clients: {}, items: {}, contacts: {}, settings: {} }; // id -> { h, j }
+  // שינויים שעוד לא עלו (למשל בלי רשת) — הבסיס שלהם נשמר גם אחרי רענון
+  try {
+    var saved = JSON.parse(localStorage.getItem(DIRTY_KEY) || 'null');
+    if (saved) TABLES.forEach(function (t) { Object.keys(saved[t] || {}).forEach(function (id) { BASE[t][id] = saved[t][id]; }); });
+  } catch (e) {}
+
+  var isObj = function (v) { return !!v && typeof v === 'object' && !Array.isArray(v); };
+  var same = function (a, b) { return sbCanon(a) === sbCanon(b); };
+  function merge3(base, mine, theirs) {
+    if (same(mine, theirs)) return mine;
+    if (same(mine, base)) return theirs;
+    if (same(theirs, base)) return mine;
+    if (isObj(base) && isObj(mine) && isObj(theirs)) {
+      var out = {};
+      new Set(Object.keys(base).concat(Object.keys(mine), Object.keys(theirs))).forEach(function (k) {
+        var v = merge3(base[k], mine[k], theirs[k]);
+        if (v !== undefined) out[k] = v;
+      });
+      return out;
+    }
+    return mine; // אותו שדה שונה בשני המכשירים — נשאר מה שבמכשיר הזה
+  }
+  var setBase = function (t, id, payload) { BASE[t][id] = { h: sbHashOf(payload), j: JSON.stringify(payload) }; };
+  var baseOf = function (t, id) { var b = BASE[t][id]; return b ? JSON.parse(b.j) : null; };
+
+  // רשומות שזהות למה שבענן הן הבסיס
+  function rebase(local) {
+    local = local || sbLocalRows(state);
+    TABLES.forEach(function (t) {
+      Object.keys(local[t]).forEach(function (id) {
+        var h = sbHashOf(local[t][id]);
+        if (h === SB_SYNC.snap[t][id] && (!BASE[t][id] || BASE[t][id].h !== h)) BASE[t][id] = { h: h, j: JSON.stringify(local[t][id]) };
+      });
+    });
+  }
+  function persistDirty() {
+    try {
+      var local = sbLocalRows(state), out = {}, any = false;
+      TABLES.forEach(function (t) {
+        out[t] = {};
+        sbChangedIds(t, local[t], {}).forEach(function (id) { if (BASE[t][id]) { out[t][id] = BASE[t][id]; any = true; } });
+      });
+      if (any) localStorage.setItem(DIRTY_KEY, JSON.stringify(out)); else localStorage.removeItem(DIRTY_KEY);
+    } catch (e) {}
+  }
+
+  // משיכה מהענן: רשומה ששונתה גם כאן וגם שם — ממוזגת
+  var pendingBase = [];
+  var origResolve = window.sbResolve;
+  window.sbResolve = function (t, id, changedSet, localRows, fetchedMap, serverSet) {
+    var r = fetchedMap[id];
+    if (r && !r.deleted_at && serverSet.has(id)) {
+      var theirs = sbPayloadOf(t, r);
+      pendingBase.push([t, id, theirs]);
+      var base = baseOf(t, id);
+      if (changedSet.has(id) && localRows[id] && base) return merge3(base, localRows[id], theirs);
+    }
+    return origResolve.apply(this, arguments);
+  };
+  var origPull = window.sbPullAndRebuild;
+  window.sbPullAndRebuild = async function () {
+    pendingBase = [];
+    var res = await origPull.apply(this, arguments);
+    pendingBase.forEach(function (x) { setBase(x[0], x[1], x[2]); SB_SYNC.snap[x[0]][x[1]] = sbHashOf(x[2]); }); // הענן הוא עכשיו הבסיס; מה ששונה ממנו יישלח
+    pendingBase = [];
+    sbPersist();
+    return res;
+  };
+
+  // לפני שליחה: בודקים מה יש בענן עכשיו, וממזגים אם מכשיר אחר שינה בינתיים
+  function applyRow(t, id, p) {
+    var put = function (obj, data, keep) {
+      Object.keys(obj).forEach(function (k) { if (!(k in data) && keep.indexOf(k) < 0) delete obj[k]; });
+      Object.assign(obj, data);
+    };
+    var owners = (state.clients || []).concat(state.trash || []);
+    if (t === 'clients') {
+      var c = owners.find(function (x) { return x && x.id === id; });
+      if (!c) return;
+      put(c, p.data, SB_CLIENT_OMIT);
+      var inTrash = (state.trash || []).indexOf(c) >= 0;
+      if (p.location === 'trash' && !inTrash) { state.clients = state.clients.filter(function (x) { return x !== c; }); (state.trash = state.trash || []).push(c); }
+      if (p.location === 'clients' && inTrash) { state.trash = state.trash.filter(function (x) { return x !== c; }); state.clients.push(c); }
+    } else if (t === 'items') {
+      var o = owners.find(function (x) { return x && x.id === p.client_id; });
+      var it = o && (o[SB_ITEM_FIELDS[p.kind]] || []).find(function (x) { return x && x.id === id; });
+      if (it) put(it, p.data, []);
+    } else if (t === 'contacts') {
+      var x = ((state.settings || {})[SB_CONTACT_FIELDS[p.type]] || []).find(function (y) { return y && y.id === id; });
+      if (x) put(x, p.data, []);
+    } else {
+      var v = p.data && p.data._null === true && Object.keys(p.data).length === 1 ? null : p.data;
+      if (id === 'links') state.links = v; else state.settings[id.slice('settings.'.length)] = v;
+    }
+  }
+  async function mergeBeforePush() {
+    var local = sbLocalRows(state), touched = false;
+    for (var i = 0; i < TABLES.length; i++) {
+      var t = TABLES[i];
+      var ids = Array.from(sbChangedIds(t, local[t], {})).filter(function (id) { return local[t][id] && BASE[t][id] && SB_SYNC.snap[t][id] !== undefined; });
+      for (var j = 0; j < ids.length; j += 60) {
+        var list = ids.slice(j, j + 60).map(function (id) { return '"' + String(id).replace(/"/g, '\\"') + '"'; }).join(',');
+        var rows = await sbReq(SB_URL + '/rest/v1/' + SB_TABLES[t] + '?select=*&' + SB_PK[t] + '=in.(' + encodeURIComponent(list) + ')', 'GET');
+        (rows || []).forEach(function (r) {
+          var id = r[SB_PK[t]];
+          if (r.deleted_at || !local[t][id]) return;
+          var theirs = sbPayloadOf(t, r), th = sbHashOf(theirs);
+          if (th === SB_SYNC.snap[t][id]) return; // אף אחד אחר לא שינה
+          var merged = merge3(baseOf(t, id), local[t][id], theirs);
+          if (!same(merged, local[t][id])) { applyRow(t, id, merged); touched = true; }
+          setBase(t, id, theirs);
+          SB_SYNC.snap[t][id] = th;
+        });
+      }
+    }
+    if (touched) {
+      _seedClientSnapshot();
+      sbPersist();
+      if (!_isModalOpen()) sbRenderAfterSync();
+    }
+  }
+  var origPush = window.sbPushLocal;
+  window.sbPushLocal = async function () {
+    await mergeBeforePush();
+    var res = await origPush.apply(this, arguments);
+    rebase(); persistDirty();
+    return res;
+  };
+  var origCycle = window.sbSyncCycle;
+  window.sbSyncCycle = async function () {
+    rebase();
+    var res = await origCycle.apply(this, arguments);
+    rebase();
+    return res;
+  };
+
+  var t0 = null;
+  var origSave = window.save;
+  window.save = function () {
+    var r = origSave.apply(this, arguments);
+    clearTimeout(t0); t0 = setTimeout(persistDirty, 700);
+    return r;
+  };
+  window.addEventListener('pagehide', persistDirty);
+  // כרטיסייה אחרת סנכרנה — הבסיס מתעדכן גם כאן
+  window.addEventListener('storage', function (e) { if (e.key === SB_SYNC_KEY) setTimeout(rebase, 150); });
+  rebase();
+})();
+</script>
 </body>
 </html>
