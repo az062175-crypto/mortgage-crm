@@ -14764,12 +14764,26 @@ function idScanRotate(n, i, deg) {
 function idPageToggle(n, i, on) { _idPageOff[n + '_' + i] = !on; _idScanPreview(n); }
 function idPageOnly(n, only) { (_idPending[n] || []).forEach(function (c, i) { _idPageOff[n + '_' + i] = (only >= 0 && i !== only); }); _idScanPreview(n); }
 var _idGeminiOff = false, _idGTry = 0, _idPageOff = {};
-function _idGeminiKey() { try { return (state.settings && state.settings.geminiKey) || localStorage.getItem('idGeminiKey') || ''; } catch (e) { return ''; } }
+// המפתח נשמר גם בגיבוי בדפדפן: אם ההגדרה נעלמה בלי שביקשו להסיר — היא מוחזרת. הסרה מכוונת נשמרת כמחרוזת ריקה.
+var GEMINI_BAK = 'mortgage-crm-gemini-backup';
+function _idGeminiKey() {
+  try {
+    const st = state.settings || (state.settings = {});
+    if (st.geminiKey) { if (localStorage.getItem(GEMINI_BAK) !== st.geminiKey) localStorage.setItem(GEMINI_BAK, st.geminiKey); return st.geminiKey; }
+    if (st.geminiKey === '') { localStorage.removeItem(GEMINI_BAK); localStorage.removeItem('idGeminiKey'); return ''; }
+    const k = localStorage.getItem(GEMINI_BAK) || localStorage.getItem('idGeminiKey') || '';
+    if (k) { st.geminiKey = k; setTimeout(save, 0); }
+    return k;
+  } catch (e) { return ''; }
+}
+// שומר את הגיבוי (ומחזיר מפתח שנעלם) גם בלי לפתוח את חלון הסריקה
+setTimeout(_idGeminiKey, 8000);
+setInterval(_idGeminiKey, 60000);
 function idGeminiSetup(n) {
   var cur = _idGeminiKey();
   var k = prompt('הדבק מפתח Gemini API (חינם ב-aistudio.google.com/apikey).\nהמפתח נשמר בהגדרות המערכת שלך (מסונכרן לכל המכשירים). כשיש מפתח, התמונה נשלחת לגוגל לקריאה.\nלהסרה: השאר ריק ואשר.', cur);
   if (k === null) return;
-  try { state.settings = state.settings || {}; if (k.trim()) state.settings.geminiKey = k.trim(); else delete state.settings.geminiKey; localStorage.removeItem('idGeminiKey'); save(); } catch (e) {}
+  try { state.settings = state.settings || {}; state.settings.geminiKey = k.trim(); localStorage.removeItem('idGeminiKey'); if (k.trim()) localStorage.setItem(GEMINI_BAK, k.trim()); else localStorage.removeItem(GEMINI_BAK); save(); } catch (e) {}
   _idScanPreview(n);
 }
 async function _idGeminiOnce(canvases, key, variant) {
