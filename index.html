@@ -14625,7 +14625,8 @@ function _idScanPreview(n) {
   });
   html += '<div style="display:flex;gap:6px"><button type="button" class="btn small" onclick="idScanRead(' + n + ')">🔍 קרא את התעודה</button>'
     + '<button type="button" class="btn small secondary" onclick="idScanCancel(' + n + ')">ביטול</button>'
-    + '<button type="button" class="btn small secondary" onclick="idGeminiSetup(' + n + ')" title="קריאה מדויקת יותר דרך Gemini">' + (_idGeminiKey() ? '🔑 Gemini פעיל' : '🔑 חבר Gemini') + '</button></div></div>';
+    + '<button type="button" class="btn small secondary" onclick="idGeminiSetup(' + n + ')" title="קריאה מדויקת יותר דרך Gemini">' + (_idGeminiKey() ? '🔑 Gemini פעיל' : '🔑 חבר Gemini') + '</button>'
+    + '<button type="button" class="btn small secondary" onclick="idClaudeSetup(' + n + ')" title="קריאה דרך Claude (בתשלום). כשמחובר, הוא קודם ל-Gemini">' + (_idClaudeKey() ? '🔑 Claude פעיל' : '🔑 חבר Claude') + '</button></div></div>';
   var el = document.getElementById('idScanPanel' + n);
   if (el) { el.innerHTML = html; _idBindCrop(n); }
 }
@@ -14786,6 +14787,68 @@ function idGeminiSetup(n) {
   try { state.settings = state.settings || {}; state.settings.geminiKey = k.trim(); localStorage.removeItem('idGeminiKey'); if (k.trim()) localStorage.setItem(GEMINI_BAK, k.trim()); else localStorage.removeItem(GEMINI_BAK); save(); } catch (e) {}
   _idScanPreview(n);
 }
+// ---- Claude reader (optional, paid; key kept in the synced settings, with a browser backup like the Gemini key) ----
+var CLAUDE_BAK = 'mortgage-crm-claude-backup';
+function _idClaudeKey() {
+  try {
+    const st = state.settings || (state.settings = {});
+    if (st.claudeKey) { if (localStorage.getItem(CLAUDE_BAK) !== st.claudeKey) localStorage.setItem(CLAUDE_BAK, st.claudeKey); return st.claudeKey; }
+    if (st.claudeKey === '') { localStorage.removeItem(CLAUDE_BAK); return ''; }
+    const k = localStorage.getItem(CLAUDE_BAK) || '';
+    if (k) { st.claudeKey = k; setTimeout(save, 0); }
+    return k;
+  } catch (e) { return ''; }
+}
+setTimeout(_idClaudeKey, 8000);
+setInterval(_idClaudeKey, 60000);
+function idClaudeSetup(n) {
+  var k = prompt('הדבק מפתח Claude API (מ-platform.claude.com, בתשלום לפי שימוש).\nהמפתח נשמר בהגדרות המערכת שלך (מסונכרן לכל המכשירים), ותמונת התעודה נשלחת ל-Anthropic לקריאה. מומלץ להגדיר בחשבון תקרת הוצאה.\nלהסרה: השאר ריק ואשר.', _idClaudeKey());
+  if (k === null) return;
+  try { state.settings = state.settings || {}; state.settings.claudeKey = k.trim(); if (k.trim()) localStorage.setItem(CLAUDE_BAK, k.trim()); else localStorage.removeItem(CLAUDE_BAK); save(); } catch (e) {}
+  _idScanPreview(n);
+}
+async function _idClaudeRead(canvases, key) {
+  var content = canvases.map(function (cv) {
+    var k = Math.min(1, 1568 / Math.max(cv.width, cv.height)), c = document.createElement('canvas');
+    c.width = Math.round(cv.width * k); c.height = Math.round(cv.height * k);
+    c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height);
+    var data = c.toDataURL('image/jpeg', 0.9).split(',')[1];
+    c.width = c.height = 0;
+    return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: data } };
+  });
+  content.push({ type: 'text', text: 'These are images of an Israeli ID card (teudat zehut), possibly smart-card, photo or scan. Copy the holder details exactly as printed: firstName and familyName in Hebrew, idNumber as 9 digits keeping leading zeros, dob and issueDate (Gregorian) as yyyy-mm-dd. Use an empty string for anything not visible or unreadable. In "unsure" list every field you could not read with full confidence.' });
+  var fields = ['firstName', 'familyName', 'idNumber', 'dob', 'issueDate'];
+  var props = { unsure: { type: 'array', items: { type: 'string', enum: fields } } };
+  fields.forEach(function (f) { props[f] = { type: 'string' }; });
+  var ac = new AbortController(), timer = setTimeout(function () { ac.abort(); }, 90000), res, j;
+  try {
+    res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', 'x-api-key': key, 'anthropic-version': '2026-10-21',
+        'anthropic-beta': 'server-side-fallback-2026-07-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: 'claude-opus-5-6', max_tokens: 4000, fallbacks: 'default',
+        output_config: { effort: 'low', format: { type: 'json_schema', schema: { type: 'object', properties: props, required: fields.concat('unsure'), additionalProperties: false } } },
+        messages: [{ role: 'user', content: content }] })
+    });
+    j = await res.json().catch(function () { return {}; });
+  } finally { clearTimeout(timer); }
+  if (!res.ok) {
+    var msg = (j.error && j.error.message) || '';
+    var he = res.status === 401 ? 'המפתח לא תקין' : /credit balance/i.test(msg) ? 'אין קרדיט בחשבון ה-API' : res.status === 429 ? 'יותר מדי בקשות, נסה בעוד דקה' : res.status >= 500 ? 'השרת של Claude עמוס, נסה שוב' : msg;
+    throw new Error(res.status + ' - ' + he);
+  }
+  if (j.stop_reason !== 'end_turn') throw new Error('Claude לא השלים את הקריאה (' + j.stop_reason + ')');
+  var block = (j.content || []).filter(function (b) { return b.type === 'text'; }).pop();
+  var d = JSON.parse(block ? block.text : '{}');
+  var iso = function (v) { return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? v : ''; };
+  var id = String(d.idNumber || '').replace(/\D/g, ''); if (id && id.length < 9) id = id.padStart(9, '0');
+  var out = { firstName: String(d.firstName || '').trim(), familyName: String(d.familyName || '').trim(), idNumber: id,
+    dob: iso(d.dob), issueDate: iso(d.issueDate), _unsure: {}, _conf: {}, _idw: {}, _idwm: {} };
+  fields.forEach(function (f) { out._unsure[f] = !out[f] || (d.unsure || []).indexOf(f) >= 0; });
+  if (id && !_idChecksumOk(id)) out._unsure.idNumber = true;
+  return out;
+}
+
 async function _idGeminiOnce(canvases, key, variant) {
   var parts = [{ text: (variant ? 'Independent second reading. Read digit by digit, character by character. ' : '') + 'This is an Israeli ID card (teudat zehut), possibly smart-card, photo or scan. Read the holder details exactly as printed. Return JSON only with keys: firstName (Hebrew), familyName (Hebrew), idNumber (digits only, 9 digits, keep leading zeros), dob (yyyy-mm-dd, date of birth), issueDate (yyyy-mm-dd, date of issue). Use empty string for anything not visible or unreadable. Do not guess.' }];
   canvases.forEach(function (cv) {
@@ -14879,6 +14942,18 @@ async function idScanRead(n) {
     var picked = canvases.filter(function (c, pi) { return !_idPageOff[n + '_' + pi]; });
     if (!picked.length) { alert('סמני לפחות עמוד אחד לקריאה.'); return; }
     canvases = picked;
+  }
+  var ckey = _idGeminiOff ? '' : _idClaudeKey(); // Claude קודם; אם אין מפתח — Gemini כמו קודם
+  if (ckey) {
+    _idScanMsg(n, '⏳ קורא עם Claude…');
+    try {
+      var cf = await _idClaudeRead(canvases, ckey);
+      if (cf.idNumber || cf.dob || cf.issueDate || cf.firstName || cf.familyName) {
+        _idScanFound[n] = cf; cf._note = Object.keys(cf._unsure).some(function (k) { return cf._unsure[k]; }) ? '⚠️ נקרא ב-Claude. בדוק מול התעודה את השדות המסומנים.' : '✅ נקרא ב-Claude.'; _idScanShow(n); return;
+      }
+      _idScanMsg(n, '⚠️ Claude לא זיהה פרטים בתמונה. אפשר לחתוך או לסובב ולקרוא שוב. <a href="#" onclick="_idGeminiOff=true;idScanRead(' + n + ');return false">קריאה מקומית (איטית ופחות מדויקת)</a>', '#b91c1c');
+    } catch (ce) { _idScanMsg(n, '⚠️ Claude נכשל (' + escapeHtml(String(ce && ce.message || ce)) + '). <a href="#" onclick="_idGeminiOff=true;idScanRead(' + n + ');return false">קריאה מקומית</a> · <a href="#" onclick="idClaudeSetup(' + n + ');return false">החלפת המפתח</a>', '#b91c1c'); }
+    return;
   }
   var gkey = _idGeminiOff ? '' : _idGeminiKey();
   if (gkey) {
@@ -14974,7 +15049,7 @@ function _idScanShow(n) {
   var shaky = rows.some(function (row) { return row[2] && row[4]; });
   var warn = (d.idNumber && !_idChecksumOk(d.idNumber)) ? '<div style="color:#b45309;margin-bottom:6px">⚠️ מספר הזהות לא עובר בדיקת ספרת ביקורת — תקן לפי התעודה לפני המילוי.</div>' : '';
   var html = '<div style="margin:0 0 8px;padding:10px;border-radius:8px;background:#fff;border:1px solid #93c5fd;font-size:12px"><div style="font-weight:700;margin-bottom:2px">נמצא בתעודה — אפשר לתקן לפני המילוי:</div>'
-    + '<div style="color:var(--muted);margin-bottom:6px">' + ((d._note || '').indexOf('Gemini') >= 0 ? 'התמונה נשלחה לגוגל (Gemini) לקריאה בלבד; היא לא נשמרת אצלנו.' : 'הקריאה נעשית במחשב שלך; הקובץ לא נשלח ולא נשמר.') + '</div>' + note + warn
+    + '<div style="color:var(--muted);margin-bottom:6px">' + ((d._note || '').indexOf('Claude') >= 0 ? 'התמונה נשלחה ל-Anthropic (Claude) לקריאה בלבד; היא לא נשמרת אצלנו.' : (d._note || '').indexOf('Gemini') >= 0 ? 'התמונה נשלחה לגוגל (Gemini) לקריאה בלבד; היא לא נשמרת אצלנו.' : 'הקריאה נעשית במחשב שלך; הקובץ לא נשלח ולא נשמר.') + '</div>' + note + warn
     + (shaky ? '<div style="color:#b45309;margin-bottom:6px">ערכים עם "לבדיקה" נקראו בביטחון נמוך — לא סומנו למילוי. בדוק מול התעודה, תקן, וסמן.</div>' : '');
   var any = false;
   rows.forEach(function (row, i) {
